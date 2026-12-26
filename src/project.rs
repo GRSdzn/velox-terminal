@@ -393,6 +393,8 @@ mod tests {
             .unwrap()
             .join("target")
             .join(format!("hint-test-{}", std::process::id()));
+        // Cargo can put its build output outside the checkout.
+        fs::create_dir_all(root.parent().unwrap()).unwrap();
         fs::create_dir(&root).unwrap();
         let sub = root.join("Код проекта");
         let git = root.join(".git");
