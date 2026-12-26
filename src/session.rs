@@ -1,0 +1,257 @@
+use crate::config::Profile;
+use eframe::egui;
+use portable_pty::{native_pty_system, ChildKiller, PtySize};
+use std::{
+    io::{Read, Write},
+    sync::{
+        mpsc::{self, Sender},
+        Arc, Mutex,
+    },
+    thread,
+};
+use vt100::Parser;
+
+pub const HISTORY: usize = 5000;
+
+enum Request {
+    Write(Vec<u8>),
+    Resize(PtySize),
+    Stop,
+}
+
+pub struct Session {
+    pub profile: Profile,
+    pub parser: Arc<Mutex<Parser>>,
+    pub status: Arc<Mutex<Option<String>>>,
+    tx: Sender<Request>,
+    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    pub size: (u16, u16),
+}
+
+fn dimensions((rows, cols): (u16, u16)) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+impl Session {
+    pub fn open(profile: Profile, ctx: &egui::Context, size: (u16, u16)) -> anyhow::Result<Self> {
+        let pair = native_pty_system().openpty(dimensions(size))?;
+        let mut reader = pair.master.try_clone_reader()?;
+        let mut writer = pair.master.take_writer()?;
+        let mut child = pair.slave.spawn_command(profile.command())?;
+        let killer = child.clone_killer();
+        drop(pair.slave);
+        let master = pair.master;
+        let parser = Arc::new(Mutex::new(Parser::new(size.0, size.1, HISTORY)));
+        let status = Arc::new(Mutex::new(None));
+        let (tx, rx) = mpsc::channel();
+        // portable-pty requests PSEUDOCONSOLE_INHERIT_CURSOR on Windows.
+        // Answer ConPTY's initial DSR before any resize or keyboard input.
+        #[cfg(windows)]
+        tx.send(Request::Write(b"\x1b[1;1R".to_vec())).unwrap();
+
+        // ConPTY uses synchronous pipes. Keep draining output while closing the master.
+        let output = parser.clone();
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            let mut buf = [0; 32768];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        output.lock().unwrap().process(&buf[..n]);
+                        repaint.request_repaint();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let events = tx.clone();
+        let exit = status.clone();
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            let msg = match child.wait() {
+                Ok(code) => localized_format!(
+                    "Session ended · exit code {}",
+                    "Сеанс завершён · код {}",
+                    "Fin de sesión · código {}",
+                    code.exit_code()
+                ),
+                Err(err) => localized_format!(
+                    "Process error · {err}",
+                    "Ошибка процесса · {err}",
+                    "Error del proceso · {err}"
+                ),
+            };
+            *exit.lock().unwrap() = Some(msg);
+            let _ = events.send(Request::Stop);
+            repaint.request_repaint();
+        });
+
+        let errors = status.clone();
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            while let Ok(event) = rx.recv() {
+                let result = match event {
+                    Request::Write(data) => writer
+                        .write_all(&data)
+                        .and_then(|_| writer.flush())
+                        .map_err(anyhow::Error::from),
+                    Request::Resize(size) => master.resize(size),
+                    Request::Stop => break,
+                };
+                if let Err(e) = result {
+                    *errors.lock().unwrap() = Some(localized_format!(
+                        "ConPTY error · {e}",
+                        "Ошибка ConPTY · {e}",
+                        "Error de ConPTY · {e}"
+                    ));
+                    repaint.request_repaint();
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            profile,
+            parser,
+            status,
+            tx,
+            killer: Some(killer),
+            size,
+        })
+    }
+
+    pub fn resize(&mut self, size: (u16, u16)) {
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        self.parser.lock().unwrap().set_size(size.0, size.1);
+        let _ = self.tx.send(Request::Resize(dimensions(size)));
+    }
+
+    pub fn send(&self, data: impl Into<Vec<u8>>) {
+        self.parser.lock().unwrap().set_scrollback(0);
+        let _ = self.tx.send(Request::Write(data.into()));
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Request::Stop);
+        if let Some(mut killer) = self.killer.take() {
+            if self
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+            {
+                thread::spawn(move || {
+                    let _ = killer.kill();
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn handles_streaming_utf8_color_and_history() {
+    let mut p = Parser::new(2, 20, HISTORY);
+    for byte in "\x1b[31mПривет\x1b[m\r\n2\r\n3".as_bytes() {
+        p.process(&[*byte]);
+    }
+    p.set_scrollback(HISTORY);
+    assert_eq!(p.screen().scrollback(), 1);
+    assert!(p.screen().contents().starts_with("Привет"));
+    assert_eq!(
+        p.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn conpty_interactive_cmd() {
+    check_shell("CMD", "set /a 12345*67\r", "827115");
+}
+
+#[cfg(windows)]
+#[test]
+fn conpty_powershell_utf8() {
+    check_shell(
+        "PowerShell",
+        "'Привет Ёжик ' + (321 * 47)\r",
+        "Привет Ёжик 15087",
+    );
+}
+
+#[cfg(all(test, windows))]
+fn check_shell(name: &str, command: &str, expected: &str) {
+    use std::time::{Duration, Instant};
+    let mut cmd = crate::config::profiles()
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap();
+    cmd.args = if name == "CMD" {
+        &["/d"]
+    } else {
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-NoExit",
+            "-Command",
+            crate::config::POWERSHELL_COMPAT,
+        ]
+    };
+    let mut term = Session::open(cmd, &egui::Context::default(), (24, 80)).unwrap();
+    term.resize((30, 95));
+    let start = Instant::now();
+    while !term
+        .parser
+        .lock()
+        .unwrap()
+        .screen()
+        .contents()
+        .contains('>')
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "missing {name} prompt"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    term.send(command.as_bytes().to_vec());
+    loop {
+        if term
+            .parser
+            .lock()
+            .unwrap()
+            .screen()
+            .contents()
+            .contains(expected)
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no response from {name}. status: {:?}, output: {:?}",
+            term.status.lock().unwrap(),
+            term.parser.lock().unwrap().screen().contents()
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    term.send(b"exit\r".to_vec());
+    while term.status.lock().unwrap().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{name} did not exit"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}

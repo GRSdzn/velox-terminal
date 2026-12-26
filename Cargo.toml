@@ -1,0 +1,23 @@
+[package]
+name = "velox"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "A Windows terminal emulator in Rust with ConPTY, tab groups, split panes and local completions"
+repository = "https://github.com/GRSdzn/velox-terminal"
+keywords = ["terminal", "windows", "conpty", "powershell", "rust"]
+
+[dependencies]
+clipboard-win = "5.5"
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+portable-pty = "=0.9.0"
+vt100 = "=0.15.2"
+anyhow = "1"
+unicode-width = "0.1"
+raw-window-handle = "0.6"
+ab_glyph = "0.2"
+windows-sys = { version = "=0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem"] }
+
+[profile.release]
+strip = true

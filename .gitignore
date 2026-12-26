@@ -1,0 +1,11 @@
+.tools/
+target/
+.dotnet/
+*.log
+*.tmp
+velox.ini
+velox.lang
+dist/
+*.pdb
+.idea/
+.vs/
