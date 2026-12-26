@@ -1,9 +1,12 @@
+mod grid;
+mod mouse;
+mod selection;
 use crate::palette::{self, COUNT};
 use crate::session::{Session, HISTORY};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2,
 };
-use unicode_width::UnicodeWidthStr;
+use selection::{Link, Selection};
 use vt100::{Color, Screen};
 
 #[derive(Clone, Copy)]
@@ -75,53 +78,35 @@ fn prompt_end(screen: &Screen, row: u16, cols: u16) -> u16 {
     (3..cols).find(|&col| cell(col) == ">").map_or(0, |c| c + 1)
 }
 
+pub(crate) fn cursor_phase(ctx: &egui::Context, elapsed: std::time::Duration) -> f32 {
+    use std::time::Duration;
+    let ms = (elapsed.as_millis() % 1200) as u64;
+    let phase = ms % 600;
+    ctx.request_repaint_after(Duration::from_millis(if phase < 460 {
+        460 - phase
+    } else {
+        25
+    }));
+    let t = (phase.saturating_sub(460) as f32 / 140.).min(1.);
+    let fade = t * t * (3. - 2. * t);
+    if ms < 600 {
+        1. - 0.84 * fade
+    } else {
+        0.16 + 0.84 * fade
+    }
+}
+
 pub struct TerminalStyle<'a> {
+    pub search: Option<&'a crate::search::Search>,
     pub font: &'a FontId,
     pub step: Vec2,
     pub colors: &'a [C; COUNT],
-    pub cursor: usize,
-    pub color_prompt: bool,
-    pub copy_selection: bool,
-    pub padding: u8,
+    pub settings: &'a crate::config::Settings,
     pub hints: bool,
     pub language: usize,
 }
 
 type Cell = (u16, u16);
-
-#[derive(Clone, Copy)]
-struct Selection(Cell, Cell);
-impl Selection {
-    fn sorted(self) -> (Cell, Cell) {
-        (self.0.min(self.1), self.0.max(self.1))
-    }
-    fn contains(self, p: Cell) -> bool {
-        let (lo, hi) = self.sorted();
-        lo <= p && p <= hi
-    }
-    fn text(self, screen: &Screen) -> String {
-        let ((start, left), (end, right)) = self.sorted();
-        let mut lines = Vec::new();
-        for r in start..=end {
-            let mut line = String::new();
-            for c in (if r == start { left } else { 0 })..=(if r == end {
-                right
-            } else {
-                screen.size().1 - 1
-            }) {
-                if let Some(cell) = screen.cell(r, c) {
-                    if cell.has_contents() {
-                        line.push_str(&cell.contents());
-                    } else if !cell.is_wide_continuation() {
-                        line.push(' ');
-                    }
-                }
-            }
-            lines.push(line.trim_end().to_owned());
-        }
-        lines.join("\r\n")
-    }
-}
 
 #[derive(Default)]
 struct ScrollMotion {
@@ -147,7 +132,16 @@ impl ScrollMotion {
     }
 }
 
+pub enum Interaction {
+    Focus,
+    Paste,
+    None,
+}
+
 pub struct Pane {
+    grid: grid::Grid,
+    last_input: std::time::Instant,
+    mouse: mouse::Mouse,
     pub project: crate::project::Project,
     pub hint: Option<crate::hints::Hint>,
     pub dismissed: bool,
@@ -168,6 +162,9 @@ impl Pane {
 
     pub fn new(session: Session) -> Self {
         Self {
+            grid: Default::default(),
+            last_input: std::time::Instant::now(),
+            mouse: Default::default(),
             title: String::new(),
             hint: None,
             project: Default::default(),
@@ -193,6 +190,7 @@ impl Pane {
         self.hint = None;
         self.motion = ScrollMotion::default();
         self.selection = None;
+        self.last_input = std::time::Instant::now();
         self.session.send(data);
     }
 
@@ -201,60 +199,25 @@ impl Pane {
         let mut parser = self.session.parser.lock().unwrap();
         let before = parser.screen().scrollback();
         let offset = before.saturating_add_signed(lines);
-        parser.set_scrollback(offset.min(HISTORY));
+        parser.screen_mut().set_scrollback(offset.min(HISTORY));
         self.motion.remaining += parser.screen().scrollback() as f32 - before as f32;
     }
 
-    // Scan the bounded history one viewport at a time, newest line first.
-    pub fn find(&mut self, query: &str, again: bool) -> bool {
+    pub fn highlight(&mut self, hit: crate::search::Hit) {
         self.motion = ScrollMotion::default();
-        let mut p = self.session.parser.lock().unwrap();
-        let initial = p.screen().scrollback();
-        let (rows, cols) = p.screen().size();
-        let query = query.to_lowercase();
-        let skip = if again {
-            self.selection
-                .map(|s| initial + (rows - 1 - s.sorted().0 .0) as usize + 1)
-        } else {
-            None
-        };
-        let mut depth = skip.unwrap_or(0);
+        let mut parser = self.session.parser.lock().unwrap();
+        let rows = usize::from(parser.screen().size().0.get());
+        parser
+            .screen_mut()
+            .set_scrollback(hit.depth.saturating_sub(rows / 2));
+        let base = parser.screen().scrollback() + rows - 1;
+        if let Some(row) = base.checked_sub(hit.depth).filter(|r| *r < rows) {
+            self.selection = Some(Selection((row as u16, hit.left), (row as u16, hit.right)));
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
         self.selection = None;
-        if query.is_empty() {
-            p.set_scrollback(0);
-            return true;
-        }
-        loop {
-            p.set_scrollback(depth);
-            let actual = p.screen().scrollback();
-            let found = p
-                .screen()
-                .rows(0, cols)
-                .take(rows as usize)
-                .enumerate()
-                .filter(|(row, _)| actual + rows as usize - 1 - row >= depth)
-                .filter_map(|(row, line)| {
-                    let line = line.to_lowercase();
-                    let at = line.find(&query)?;
-                    let start = line[..at].width() as u16;
-                    let end = start.saturating_add(query.width() as u16).saturating_sub(1);
-                    Some(Selection(
-                        (row as u16, start),
-                        (row as u16, end.min(cols - 1)),
-                    ))
-                })
-                .last();
-            if found.is_some() {
-                self.selection = found;
-                return true;
-            }
-            if actual < depth || actual >= HISTORY {
-                break;
-            }
-            depth += rows as usize;
-        }
-        p.set_scrollback(initial);
-        false
     }
 
     pub fn draw(
@@ -265,18 +228,24 @@ impl Pane {
         active: bool,
         mut theme: Theme,
         style: &TerminalStyle<'_>,
-    ) -> bool {
+    ) -> Interaction {
         let TerminalStyle {
+            search,
             font,
             step,
             colors,
-            cursor,
-            color_prompt,
-            copy_selection,
-            padding,
+            settings,
             hints,
             language,
         } = *style;
+        let crate::config::Settings {
+            cursor,
+            color_prompt,
+            mouse_reporting,
+            copy_selection,
+            padding,
+            ..
+        } = *settings;
         theme.base = colors[palette::BACKGROUND];
         theme.text = colors[palette::TEXT];
         let pad = (padding as f32)
@@ -300,17 +269,37 @@ impl Pane {
                 ((p.x - origin.x) / step.x).clamp(0., (cols - 1) as f32) as u16,
             )
         };
-        if response.hovered() && !ui.input(|i| i.modifiers.ctrl && i.modifiers.shift) {
+        let reported = mouse_reporting && self.mouse.report(&self.session, &response, point);
+        if response.hovered() && !reported && !ui.input(|i| i.modifiers.ctrl) {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             let lines = self.motion.lines(scroll);
             if lines != 0 {
                 self.scroll(lines);
             }
         }
-        if response.clicked() {
+        let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let link = response
+            .hover_pos()
+            .filter(|_| ctrl && self.motion.remaining == 0.)
+            .and_then(|pos| Link::at(self.session.parser.lock().unwrap().screen(), point(pos)));
+        if response.clicked() && !reported {
             self.selection = None;
+            if let Some(pos) = response.interact_pointer_pos().filter(|_| !ctrl) {
+                let cell = point(pos);
+                if response.triple_clicked() {
+                    self.selection = Some(Selection::line(
+                        self.session.parser.lock().unwrap().screen(),
+                        cell.0,
+                    ));
+                } else if response.double_clicked() {
+                    self.selection = Some(Selection::word(
+                        self.session.parser.lock().unwrap().screen(),
+                        cell,
+                    ));
+                }
+            }
         }
-        if response.dragged() {
+        if response.dragged() && !reported {
             if let (Some(a), Some(b)) = (
                 ui.input(|i| i.pointer.press_origin()),
                 response.interact_pointer_pos(),
@@ -318,9 +307,15 @@ impl Pane {
                 self.selection = Some(Selection(point(a), point(b)));
             }
         }
-        if response.secondary_clicked() {
-            self.copy(ui.ctx());
-        } else if copy_selection && response.drag_stopped_by(egui::PointerButton::Primary) {
+        let mut paste = false;
+        if response.secondary_clicked() && !reported && link.is_none() && !ctrl {
+            paste = !self.copy(ui.ctx());
+        } else if copy_selection
+            && !reported
+            && (response.drag_stopped_by(egui::PointerButton::Primary)
+                || response.double_clicked()
+                || response.triple_clicked())
+        {
             if let Some(selection) = self.selection {
                 let parser = self.session.parser.lock().unwrap();
                 ui.ctx().copy_text(selection.text(parser.screen()));
@@ -341,119 +336,85 @@ impl Pane {
         // Keep terminal colours accurate while previewing appearance settings.
         painter.set_fade_to_color(None);
         let mut parser = self.session.parser.lock().unwrap();
+        self.session.acknowledge();
+        let revision = self.session.revision();
+        let history = parser.screen().scrollback_len();
         let target = parser.screen().scrollback();
         let visual = (target as f32 - lag).max(0.);
         let first = visual.ceil() as usize;
         let fraction = first as f32 - visual;
-        if moving {
-            parser.set_scrollback(first);
-        }
-        let mut text = String::with_capacity(cols as usize);
-        // During the transition, paint the exposed part of the next row too.
-        // The logical viewport is restored before releasing the parser lock.
-        for slot in 0..rows + u16::from(fraction > 0.) {
-            let row = if slot == rows {
-                parser.set_scrollback(first.saturating_sub(1));
-                rows - 1
-            } else {
-                slot
-            };
-            let screen = parser.screen();
-            let y = origin.y + (slot as f32 - fraction) * step.y;
-            let prompt = if color_prompt && !screen.alternate_screen() {
-                prompt_end(screen, row, cols)
-            } else {
-                0
-            };
-            let mut start = 0;
-            let mut style = (theme.text, theme.base, false);
-            let paint_run = |start: u16, end: u16, style: (C, C, bool), text: &mut String| {
-                let (fg, bg, underline) = style;
-                let x = origin.x + start as f32 * step.x;
-                let width = (end - start) as f32 * step.x;
-                if bg != theme.base {
-                    painter.rect_filled(
-                        Rect::from_min_size(pos2(x, y), vec2(width, step.y)),
-                        0.,
-                        bg,
-                    );
-                }
-                let s = text.trim_end();
-                if !s.is_empty() {
-                    painter.text(
-                        pos2(x, y + step.y / 2.),
-                        Align2::LEFT_CENTER,
-                        s,
-                        font.clone(),
-                        fg,
-                    );
-                }
-                if underline {
-                    painter.hline(x..=x + width, y + step.y - 2., Stroke::new(1_f32, fg));
-                }
-                text.clear();
-            };
-            for col in 0..cols {
-                let Some(cell) = screen.cell(row, col) else {
-                    continue;
-                };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let mut fg = color(
-                    cell.fgcolor(),
-                    if col < prompt {
-                        colors[palette::PROMPT]
-                    } else {
-                        theme.text
-                    },
-                    cell.bold(),
-                    colors,
-                );
-                let mut bg = color(cell.bgcolor(), theme.base, false, colors);
-                if cell.inverse() {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if self.selection.is_some_and(|s| s.contains((row, col))) {
-                    bg = colors[palette::SELECTION];
-                    fg = if (bg.r() as i32 * 3 + bg.g() as i32 * 6 + bg.b() as i32) > 1350 {
-                        C::BLACK
-                    } else {
-                        C::WHITE
-                    };
-                }
-                let next = (fg, bg, cell.underline());
-                if style != next || cell.is_wide() {
-                    paint_run(start, col, style, &mut text);
-                    style = next;
-                    start = col;
-                }
-                if cell.has_contents() {
-                    text.push_str(&cell.contents());
-                } else {
-                    text.push(' ');
-                }
-                if cell.is_wide() {
-                    paint_run(start, col + 2, style, &mut text);
-                    start = (col + 2).min(cols);
-                }
-            }
-            paint_run(start, cols, style, &mut text);
-        }
-        if moving {
-            parser.set_scrollback(target);
-        }
+        let changed = self.grid.update(
+            parser.screen_mut(),
+            grid::Key {
+                revision,
+                first,
+                extra: fraction > 0.,
+                selection: self.selection,
+                colors: *colors,
+                color_prompt,
+                syntax: settings.syntax,
+                separators: settings.separators,
+            },
+        );
         let screen = parser.screen();
+        let show_cursor = active && !moving && target == 0 && !screen.hide_cursor();
+        let (r, c) = screen.cursor_position();
+        if changed && target == 0 && !screen.alternate_screen() {
+            if let Some(dir) = crate::hints::directory(screen, self.session.profile.name) {
+                self.session.directory = Some(dir);
+            }
+        }
+        let show_hint = hints && show_cursor && !self.dismissed && self.selection.is_none();
+        let prompt = if show_hint {
+            crate::hints::prompt(screen, self.session.profile.name)
+        } else {
+            None
+        };
+        let highlight = settings.current_line
+            && show_cursor
+            && !screen.alternate_screen()
+            && prompt_end(screen, r, cols) > 0;
+        drop(parser);
+        if highlight {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(rect.left() + 2., origin.y + r as f32 * step.y),
+                    vec2(rect.width() - 4., step.y),
+                ),
+                0.,
+                theme.accent.gamma_multiply(0.065),
+            );
+        }
+        self.grid
+            .paint(&painter, origin, fraction, step, font, theme.base);
+        if let Some(search) = search.filter(|_| active && !moving) {
+            for hit in search.visible(revision, target, rows) {
+                let row = target + usize::from(rows) - 1 - hit.depth;
+                let top = origin + vec2(hit.left as f32 * step.x, row as f32 * step.y);
+                let width = (hit.right - hit.left + 1) as f32 * step.x;
+                painter.rect_filled(
+                    Rect::from_min_size(top, vec2(width, step.y)),
+                    2.,
+                    theme.accent.gamma_multiply(0.20),
+                );
+            }
+        }
+        if let Some(link) = link {
+            link.show(&painter, &response, origin, step, cols, theme.accent);
+        }
         self.hint = None;
-        if active && !moving && target == 0 && !screen.hide_cursor() {
-            let (r, c) = screen.cursor_position();
+        if show_cursor {
             let pos = origin + vec2(c.min(cols - 1) as f32 * step.x, r as f32 * step.y);
-            let ink = colors[palette::CURSOR];
-            if hints && !self.dismissed && self.selection.is_none() {
-                if let Some(prompt) = crate::hints::prompt(screen, self.session.profile.name) {
-                    self.project.refresh(&prompt, ui.ctx());
-                    self.hint = crate::hints::suggest(&prompt, &self.project, language);
-                }
+            let blink = if settings.blink && theme.motion && ui.input(|i| i.focused) {
+                cursor_phase(ui.ctx(), self.last_input.elapsed())
+            } else {
+                1.
+            };
+            let ink = colors[palette::CURSOR]
+                .gamma_multiply(blink * settings.cursor_opacity as f32 / 100.);
+            if let Some(prompt) = prompt {
+                self.project.refresh(&prompt, ui.ctx());
+                self.hint = crate::hints::suggest(&prompt, &self.project, language);
                 if let Some(hint) = &self.hint {
                     painter.text(
                         pos + vec2(0., step.y * 0.5),
@@ -501,8 +462,42 @@ impl Pane {
                 }
             }
         }
-        drop(parser);
         let painter = ui.painter_at(rect);
+        if history > 0 && rect.height() > 80. && !reported {
+            let track = Rect::from_min_size(
+                rect.right_top() + vec2(-13., 6.),
+                vec2(9., rect.height() - 12.),
+            );
+            let hit = ui.interact(
+                track,
+                response.id.with("scrollbar"),
+                Sense::click_and_drag(),
+            );
+            let h = (track.height() * rows as f32 / (history as f32 + rows as f32)).max(25.);
+            let travel = track.height() - h;
+            let grip = Rect::from_min_size(
+                track.min + vec2(0., travel * (1. - target as f32 / history as f32)),
+                vec2(track.width(), h),
+            );
+            let hover = theme.hover(&hit);
+            if target > 0 || hover > 0. || hit.dragged() {
+                painter.rect_filled(
+                    grip.shrink2(vec2(2. - hover, 0.)),
+                    4.,
+                    theme.muted.gamma_multiply(0.45 + hover * 0.45),
+                );
+            }
+            if let Some(pos) = hit
+                .interact_pointer_pos()
+                .filter(|_| hit.clicked() || hit.dragged())
+            {
+                let progress = ((pos.y - track.top() - h / 2.) / travel).clamp(0., 1.);
+                let offset = ((1. - progress) * history as f32).round() as isize;
+                self.scroll(offset - target as isize);
+                self.motion = ScrollMotion::default();
+                ui.ctx().request_repaint();
+            }
+        }
         if target > 0 && rect.width() > 145. {
             let pill = Rect::from_min_size(rect.right_bottom() - vec2(128., 43.), vec2(114., 29.));
             let jump = ui
@@ -543,7 +538,13 @@ impl Pane {
                 theme.muted,
             );
         }
-        response.clicked() || response.drag_started()
+        if paste {
+            Interaction::Paste
+        } else if response.clicked() || response.drag_started() {
+            Interaction::Focus
+        } else {
+            Interaction::None
+        }
     }
 }
 
@@ -561,7 +562,7 @@ fn terminal_palette_and_prompt_detection() {
         color(Color::Rgb(5, 6, 7), C::WHITE, true, &colors),
         C::from_rgb(5, 6, 7)
     );
-    let mut p = vt100::Parser::new(4, 40, 0);
+    let mut p = crate::session::new_parser(4, 40, 0);
     p.process(b"PS D:\\work> cargo test\r\nD:\\>echo test\r\nother > text");
     assert_eq!(prompt_end(p.screen(), 0, 40), 11);
     assert_eq!(prompt_end(p.screen(), 1, 40), 4);
@@ -586,7 +587,7 @@ fn smooth_scroll_settles_and_accumulates_small_wheel_events() {
 
 #[test]
 fn selection_works_in_reverse() {
-    let mut p = vt100::Parser::new(3, 10, 0);
+    let mut p = crate::session::new_parser(3, 10, 0);
     p.process("abc\r\nПривет".as_bytes());
     assert_eq!(Selection((1, 2), (0, 1)).text(p.screen()), "bc\r\nПри");
 }

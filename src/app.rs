@@ -1,4 +1,6 @@
 mod commands;
+mod notices;
+mod spaces;
 mod workspace;
 use crate::{
     keys::{Action, Chord},
@@ -21,6 +23,9 @@ use eframe::egui::{
 use std::{env, fs, path::PathBuf};
 
 struct Tab {
+    pinned: bool,
+    collapsed: bool,
+    zoomed: bool,
     columns: usize,
     id: u64,
     panes: Vec<Pane>,
@@ -34,6 +39,9 @@ impl Tab {
     fn single(id: u64, pane: Pane) -> Self {
         Self {
             id,
+            pinned: false,
+            collapsed: false,
+            zoomed: false,
             columns: 1,
             panes: vec![pane],
             focus: 0,
@@ -49,9 +57,12 @@ impl Tab {
 
 #[derive(Clone, Copy, PartialEq, Hash)]
 enum Panel {
+    Suggestions,
+    Workspaces,
     Commands,
     Profiles,
     Settings,
+    Quick,
     Find,
     Paste,
     Layout,
@@ -62,14 +73,24 @@ enum Panel {
 enum Page {
     #[default]
     Style,
+    Text,
+    Input,
     Window,
     Colors,
     Keys,
+    Updates,
 }
 
 pub struct Velox {
+    spaces: spaces::Spaces,
+    updates: crate::updates::Updates,
+    notice: Option<notices::Notice>,
+    settings_open: bool,
+    focus_mode: bool,
+    settings_query: String,
     command_query: String,
     command_index: usize,
+    command_rows: usize,
     window: crate::window::Window,
     save_at: Option<std::time::Instant>,
     next_id: u64,
@@ -81,6 +102,7 @@ pub struct Velox {
     previous: Option<u64>,
     drag: Drag,
     closing: Option<u64>,
+    close_approved: bool,
     group_name: String,
 
     menu_x: f32,
@@ -89,14 +111,13 @@ pub struct Velox {
     tabs: Vec<Tab>,
     current: usize,
     panel: Option<Panel>,
-    query: String,
-    missing: bool,
+    search: crate::search::Search,
     pending: String,
     error: Option<String>,
 }
 
 impl Velox {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, folder_launch: bool) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.set_theme(egui::Theme::Dark);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -113,14 +134,21 @@ impl Velox {
             }
         }
         install_fonts(ctx, custom);
-        app.open(ctx, app.default_profile(), None);
+        app.start(ctx, folder_launch);
         app
     }
 
     fn empty(settings: Settings) -> Self {
         Self {
+            spaces: Default::default(),
+            updates: Default::default(),
+            notice: None,
+            settings_open: false,
+            focus_mode: false,
+            settings_query: String::new(),
             command_query: String::new(),
             command_index: 0,
+            command_rows: 9,
             window: Default::default(),
             save_at: None,
             next_id: 0,
@@ -132,6 +160,7 @@ impl Velox {
             previous: None,
             drag: Drag::default(),
             closing: None,
+            close_approved: false,
             group_name: String::new(),
             menu_x: 16.,
             profiles: config::profiles(),
@@ -140,8 +169,7 @@ impl Velox {
             current: 0,
             panel: None,
             pending: String::new(),
-            query: String::new(),
-            missing: false,
+            search: Default::default(),
             error: None,
         }
     }
@@ -164,12 +192,22 @@ impl Velox {
             self.error = Some(crate::i18n::tr("No Windows shells found").into());
             return;
         };
-        match Session::open(profile, ctx, (30, 110)) {
+        let directory = self
+            .active()
+            .and_then(|p| p.session.directory.clone())
+            .filter(|dir| crate::project::local(dir) && dir.is_dir());
+        let result = if directory.is_some() {
+            Session::open_in(profile, ctx, (30, 110), directory)
+        } else {
+            Session::open(profile, ctx, (30, 110))
+        };
+        match result {
             Ok(session) => {
                 self.error = None;
                 let pane = Pane::new(session);
                 if let Some(stacked) = split {
                     if let Some(tab) = self.tabs.get_mut(self.current) {
+                        tab.zoomed = false;
                         tab.panes.push(pane);
                         tab.mode = if stacked {
                             Layout::Rows
@@ -213,6 +251,9 @@ impl Velox {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        if tab.pinned && (!only_pane || !tab.group()) {
+            return;
+        }
         if tab.group() {
             if only_pane {
                 let focus = tab.focus;
@@ -227,6 +268,7 @@ impl Velox {
     }
 
     fn remove_tab(&mut self, ctx: &Context, index: usize) {
+        self.spaces.remember(&self.tabs[index], None);
         self.tabs.remove(index);
         if self.current > index || self.current >= self.tabs.len() {
             self.current = self.current.saturating_sub(1);
@@ -234,7 +276,35 @@ impl Velox {
         if self.tabs.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.panel = None;
+        if self.panel != Some(Panel::Settings) {
+            self.panel = None;
+        }
+    }
+
+    fn running(&self) -> usize {
+        self.tabs
+            .iter()
+            .flat_map(|tab| &tab.panes)
+            .filter(|pane| pane.session.status.lock().unwrap().is_none())
+            .count()
+    }
+
+    fn request_close(&mut self, ctx: &Context) {
+        if !self.close_approved && self.settings.confirm_exit && self.running() > 1 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.closing = None;
+            self.panel = Some(Panel::CloseGroup);
+            self.capture = None;
+            self.drag.source = None;
+            ctx.request_repaint();
+            return;
+        }
+        if let Err(e) = self.save_session() {
+            self.error = Some(e.to_string());
+            self.spaces.failed_restore = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.request_repaint();
+        }
     }
 
     fn save(&mut self) {
@@ -254,10 +324,32 @@ impl Velox {
         ctx.request_repaint_after(delay);
     }
 
+    fn close_settings(&mut self) {
+        self.window.pending_import = None;
+        self.settings_open = false;
+        self.settings_query.clear();
+        self.capture = None;
+        self.key_error.clear();
+        if self.panel == Some(Panel::Settings) {
+            self.panel = None;
+        }
+    }
+
     fn toggle(&mut self, panel: Panel) {
-        if panel == Panel::Commands {
+        if panel == Panel::Settings {
+            if self.panel == Some(panel) {
+                self.close_settings();
+                return;
+            }
+            self.settings_open = true;
+        }
+        if panel == Panel::Workspaces {
+            self.error = self.spaces.refresh().err().map(|e| e.to_string());
+        }
+        if matches!(panel, Panel::Commands | Panel::Suggestions) {
             self.command_query.clear();
             self.command_index = 0;
+            self.command_rows = if panel == Panel::Suggestions { 1 } else { 9 };
         }
         self.capture = None;
         self.key_error.clear();
@@ -272,7 +364,7 @@ impl Velox {
         }
         self.panel = (self.panel != Some(panel)).then_some(panel);
         if panel == Panel::Find {
-            self.missing = false;
+            self.search.reset();
         }
     }
 
@@ -294,7 +386,12 @@ impl Velox {
         if screen.width() < 480. || screen.height() < 280. {
             return;
         }
+        self.poll_workspace(ctx);
+        self.poll_commands(ctx);
         self.keyboard(ctx);
+        if self.panel != Some(Panel::Find) {
+            self.search.reset();
+        }
         self.drag.slots.clear();
         let mut theme = Theme::animated(ctx, self.settings.theme, self.settings.motion);
         let colors = self.settings.colors.colors();
@@ -330,38 +427,48 @@ impl Velox {
         });
         let locked = matches!(self.panel, Some(Panel::Paste | Panel::CloseGroup));
         let frame = egui::Frame::NONE.fill(theme.panel);
-        egui::TopBottomPanel::top("tabs")
-            .show_separator_line(false)
-            .exact_height(chrome::HEADER)
-            .frame(frame)
-            .show(ctx, |ui| {
-                if locked {
-                    ui.disable();
-                }
-                self.header(ui, ctx, theme);
-            });
-        egui::TopBottomPanel::bottom("status")
-            .show_separator_line(false)
-            .exact_height(chrome::FOOTER)
-            .frame(frame)
-            .show(ctx, |ui| {
-                if locked {
-                    ui.disable();
-                }
-                self.footer(ui, theme);
-            });
-        if self.settings.tab_style == 2 {
-            egui::SidePanel::left("sidebar")
-                .exact_width((screen.width() * 0.22).clamp(142., 215.))
-                .resizable(false)
+        let focus = self.focus_mode && self.panel != Some(Panel::Settings);
+        if !focus {
+            egui::TopBottomPanel::top("tabs")
                 .show_separator_line(false)
+                .exact_height(chrome::HEADER)
                 .frame(frame)
                 .show(ctx, |ui| {
                     if locked {
                         ui.disable();
                     }
-                    self.sidebar(ui, theme);
+                    self.header(ui, ctx, theme);
                 });
+            egui::TopBottomPanel::bottom("status")
+                .show_separator_line(false)
+                .exact_height(chrome::FOOTER)
+                .frame(frame)
+                .show(ctx, |ui| {
+                    if locked {
+                        ui.disable();
+                    }
+                    if self.panel == Some(Panel::Settings)
+                        && self.error.is_none()
+                        && !self.spaces.loading()
+                    {
+                        self.settings_footer(ui, theme);
+                    } else {
+                        self.footer(ui, theme);
+                    }
+                });
+            if self.settings.tab_style == 2 && self.panel != Some(Panel::Settings) {
+                egui::SidePanel::left("sidebar")
+                    .exact_width((screen.width() * 0.22).clamp(142., 215.))
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(frame)
+                    .show(ctx, |ui| {
+                        if locked {
+                            ui.disable();
+                        }
+                        self.sidebar(ui, theme);
+                    });
+            }
         }
         let mut background = colors[palette::BACKGROUND];
         if !self.window.alpha_unavailable {
@@ -369,9 +476,17 @@ impl Velox {
                 .settings
                 .background(background, ctx.input(|i| i.focused));
         }
+        if self.panel == Some(Panel::Settings) {
+            background = C::TRANSPARENT;
+        }
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(background))
             .show(ctx, |ui| {
+                if self.panel == Some(Panel::Settings) {
+                    ui.spacing_mut().item_spacing = vec2(0., 0.);
+                    self.settings_ui(ui, ui.max_rect(), theme);
+                    return;
+                }
                 if self.panel.is_some() && self.panel != Some(Panel::Find) {
                     ui.disable();
                 }
@@ -379,8 +494,12 @@ impl Velox {
             })
             .response
             .rect;
+        if focus && self.panel.is_none() {
+            self.focus_control(ctx, theme);
+        }
         self.drag_preview(ctx, content, theme);
         self.overlays(ctx, theme);
+        self.show_notice(ctx, theme);
         if self.panel != Some(Panel::Settings) {
             self.capture = None;
             self.key_error.clear();
@@ -398,33 +517,49 @@ impl eframe::App for Velox {
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.render(ctx);
-        self.window.update(frame, ctx, &self.settings);
-        if std::mem::take(&mut self.window.pick_theme) {
-            if let Some(path) = crate::window::file_dialog(frame, true) {
-                match palette::import(&path) {
-                    Ok(values) => {
-                        self.settings.colors.overrides[palette::CUSTOM] = values;
-                        self.settings.colors.preset = palette::CUSTOM;
-                        self.window.theme_error = None;
-                        self.hex.clear();
-                        Velox::save(self);
-                    }
-                    Err(msg) => self.window.theme_error = Some(msg),
-                }
-            }
-            ctx.request_repaint();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.request_close(ctx);
         }
-        if std::mem::take(&mut self.window.pick_font) {
-            if let Some(path) = crate::window::file_dialog(frame, false) {
-                match load_font(&path) {
-                    Ok(bytes) => {
-                        install_fonts(ctx, Some(bytes));
-                        self.settings.custom_font = path;
-                        self.settings.face = 2;
-                        self.window.font_error = None;
-                        Velox::save(self);
+        self.window.update(frame, ctx, &self.settings);
+        use crate::window::Dialog;
+        if let Some(kind) = self.window.dialog.take() {
+            if let Some(path) = crate::window::file_dialog(frame, kind) {
+                match kind {
+                    Dialog::Export => {
+                        self.error = self.settings.export(&path).err().map(|e| e.to_string());
+                        if self.error.is_none() {
+                            self.notice(crate::i18n::tr("Settings exported"));
+                        }
                     }
-                    Err(message) => self.window.font_error = Some(message),
+                    Dialog::Import => match self.settings.import(&path) {
+                        Ok(prefs) => {
+                            self.window.pending_import = Some(prefs);
+                            self.error = None;
+                        }
+                        Err(_) => {
+                            self.error = Some(crate::i18n::tr("Invalid Velox settings file").into())
+                        }
+                    },
+                    Dialog::Theme => match palette::import(&path) {
+                        Ok(values) => {
+                            self.settings.colors.overrides[palette::CUSTOM] = values;
+                            self.settings.colors.preset = palette::CUSTOM;
+                            self.window.theme_error = None;
+                            self.hex.clear();
+                            Velox::save(self);
+                        }
+                        Err(msg) => self.window.theme_error = Some(msg),
+                    },
+                    Dialog::Font => match load_font(&path) {
+                        Ok(bytes) => {
+                            install_fonts(ctx, Some(bytes));
+                            self.settings.custom_font = path;
+                            self.settings.face = 2;
+                            self.window.font_error = None;
+                            Velox::save(self);
+                        }
+                        Err(message) => self.window.font_error = Some(message),
+                    },
                 }
             }
             ctx.request_repaint();
@@ -593,7 +728,7 @@ mod tests {
         assert_eq!(app.tabs[0].mode, Layout::Columns);
         assert!(Arc::ptr_eq(&second, &app.tabs[0].panes[0].session.parser));
         assert!(Arc::ptr_eq(&first, &app.tabs[0].panes[1].session.parser));
-        click(&ctx, &mut app, pos2(406., 101.));
+        click(&ctx, &mut app, pos2(406., 65.));
         assert_eq!(app.tabs.len(), 2);
         assert!(Arc::ptr_eq(&second, &app.tabs[1].pane().session.parser));
         drag(&mut app, pos2(260., 24.), pos2(95., 24.));
@@ -726,6 +861,42 @@ mod tests {
         wait(&mut app, "git status");
         let p = app.active().unwrap().session.parser.lock().unwrap();
         assert!(p.screen().contents().ends_with("git status"));
+        drop(p);
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        app.active().unwrap().send(vec![27]);
+        for _ in 0..200 {
+            if !app
+                .active()
+                .unwrap()
+                .session
+                .parser
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("git status")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        render(&ctx, &mut app, vec![Event::Text("git ".into())]);
+        wait(&mut app, "git ");
+        render(&ctx, &mut app, vec![key(Key::Space, Modifiers::CTRL)]);
+        render(&ctx, &mut app, vec![]);
+        assert!(app.panel == Some(Panel::Suggestions));
+        render(&ctx, &mut app, vec![Event::Text("diff".into())]);
+        render(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert!(app.panel.is_none());
+        wait(&mut app, "git diff");
+        let p = app.active().unwrap().session.parser.lock().unwrap();
+        assert!(p.screen().contents().ends_with("git diff"));
     }
 
     #[test]
@@ -746,11 +917,11 @@ mod tests {
         render(&ctx, &mut app, vec![wheel(1.), wheel(1.)]);
         assert_eq!(app.settings.transparency, 0);
         click(&ctx, &mut app, pos2(740., 24.));
-        click(&ctx, &mut app, pos2(635., 128.));
+        click(&ctx, &mut app, pos2(104., 289.));
         assert!(app.page == Page::Window);
-        click(&ctx, &mut app, pos2(718., 269.));
+        click(&ctx, &mut app, pos2(634., 214.));
         assert_eq!(app.settings.transparency, 35);
-        click(&ctx, &mut app, pos2(850., 307.));
+        click(&ctx, &mut app, pos2(817., 253.));
         assert!(app.settings.separate_inactive);
         render(&ctx, &mut app, vec![wheel(-1.)]);
         assert_eq!(app.settings.transparency, 35);
@@ -788,6 +959,268 @@ mod tests {
         assert!(app.panel == Some(Panel::Settings) && app.page == Page::Window);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn splits_inherit_directory_and_reopen_without_disturbing_other_panes() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
+        let id = app.default_profile();
+        app.profiles[id].args = &["/d"];
+        app.start(&ctx, true);
+        render(&ctx, &mut app, vec![]);
+        let original = app.tabs[0].pane().session.parser.clone();
+        let expected = std::env::current_dir().unwrap().join("src");
+        app.active().unwrap().send("cd src\r");
+        for _ in 0..250 {
+            render(&ctx, &mut app, vec![]);
+            if app.tabs[0].pane().session.directory.as_ref() == Some(&expected) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            app.tabs[0].pane().session.directory.as_ref(),
+            Some(&expected)
+        );
+        app.split(&ctx, false);
+        assert_eq!(
+            app.tabs[0].pane().session.directory.as_ref(),
+            Some(&expected)
+        );
+        app.perform(&ctx, Action::ZoomPane, None);
+        assert!(app.tabs[0].zoomed);
+        app.request_close(&ctx);
+        assert!(app.panel == Some(Panel::CloseGroup) && app.closing.is_none());
+        app.panel = None;
+        app.active().unwrap().title = "Test".into();
+        app.close_member(&ctx, 1);
+        assert!(!app.tabs[0].zoomed);
+        app.reopen(&ctx);
+        for _ in 0..250 {
+            app.poll_workspace(&ctx);
+            if !app.spaces.loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.tabs.len(), 2, "{:?}", app.error);
+        assert_eq!(app.tabs[1].pane().label(), "Test");
+        assert!(std::sync::Arc::ptr_eq(
+            &original,
+            &app.tabs[0].pane().session.parser
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_drop_inserts_into_target_pane_without_executing() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
+        let id = app.default_profile();
+        app.profiles[id].args = &["/d"];
+        app.open(&ctx, id, None);
+        app.split(&ctx, false);
+        render(&ctx, &mut app, vec![]);
+        let contents = |app: &Velox, i: usize| {
+            app.tabs[0].panes[i]
+                .session
+                .parser
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+        };
+        for _ in 0..250 {
+            if contents(&app, 0).contains('>') && contents(&app, 1).contains('>') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 620.))),
+            events: vec![Event::PointerMoved(pos2(120., 200.))],
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(PathBuf::from(r"D:\a b.txt")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render(ctx));
+        assert_eq!(app.tabs[0].focus, 0);
+        for _ in 0..250 {
+            if contents(&app, 0).ends_with(r#""D:\a b.txt""#) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(contents(&app, 0).ends_with(r#""D:\a b.txt""#));
+        assert!(!contents(&app, 1).contains("a b.txt"));
+    }
+
+    #[test]
+    fn compact_settings_and_search_cover_all_sections() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("motion=false"));
+        app.toggle(Panel::Settings);
+        for page in [
+            Page::Style,
+            Page::Colors,
+            Page::Input,
+            Page::Window,
+            Page::Text,
+            Page::Keys,
+            Page::Updates,
+        ] {
+            app.page = page;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 320.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+        }
+        render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, pos2(106., 118.));
+        render(&ctx, &mut app, vec![Event::Text("шрифт".into())]);
+        assert!(app.page == Page::Text);
+    }
+
+    #[test]
+    fn settings_are_a_single_tab_and_focus_mode_preserves_sessions() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("motion=false"));
+        let cmd = app.profiles.iter().position(|p| p.name == "CMD").unwrap();
+        app.profiles[cmd].args = &["/d"];
+        app.open(&ctx, cmd, None);
+        app.open(&ctx, cmd, None);
+        let id = app.tabs[1].id;
+        app.perform(&ctx, Action::PinTab, None);
+        assert!(app.tabs[0].pinned && app.tabs[0].id == id && app.current == 0);
+        app.perform(&ctx, Action::Close, None);
+        assert_eq!(app.tabs.len(), 2);
+        app.perform(&ctx, Action::Settings, None);
+        app.page = Page::Colors;
+        app.perform(&ctx, Action::Next, None);
+        assert!(app.settings_open && app.panel.is_none() && app.current == 0);
+        app.perform(&ctx, Action::Prev, None);
+        assert!(app.panel == Some(Panel::Settings) && app.page == Page::Colors);
+        app.perform(&ctx, Action::Close, None);
+        assert!(!app.settings_open && app.tabs.len() == 2);
+        app.split(&ctx, false);
+        app.perform(&ctx, Action::Focus, None);
+        render(&ctx, &mut app, vec![]);
+        assert!(app.focus_mode);
+        render(
+            &ctx,
+            &mut app,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(!app.focus_mode && !app.tabs[0].zoomed && app.tabs[0].panes.len() == 2);
+        app.settings.tab_style = 2;
+        render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, pos2(15., 101.));
+        assert!(app.tabs[0].collapsed);
+    }
+
+    #[test]
+    fn context_menu_owns_keyboard_until_escape() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
+        let cmd = app.default_profile();
+        app.profiles[cmd].args = &["/d"];
+        app.open(&ctx, cmd, None);
+        render(&ctx, &mut app, vec![]);
+        let pos = pos2(55., 24.);
+        for pressed in [true, false] {
+            render(
+                &ctx,
+                &mut app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Secondary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        render(
+            &ctx,
+            &mut app,
+            vec![key(Key::W, Modifiers::CTRL | Modifiers::SHIFT)],
+        );
+        assert_eq!(app.tabs.len(), 1);
+        render(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+        render(&ctx, &mut app, vec![key(Key::Comma, Modifiers::CTRL)]);
+        assert!(app.panel == Some(Panel::Settings));
+    }
+
+    #[test]
+    fn updates_are_opt_in_and_release_buttons_only_request_browser_downloads() {
+        let ctx = Context::default();
+        let mut app = Velox::empty(Settings::parse("motion=false"));
+        app.toggle(Panel::Settings);
+        render(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, pos2(99., 413.));
+        assert!(app.page == Page::Updates);
+        assert!(
+            app.updates.latest.is_none() && !app.updates.checking() && app.updates.error.is_none()
+        );
+        let base = concat!(
+            "https://github.com/GRSdzn/velox-terminal/releases/download/v1.2.3/",
+            "velox-terminal-1.2.3-windows-x64-"
+        );
+        app.updates.latest = Some(crate::updates::Release {
+            tag: "v1.2.3".into(),
+            comparison: std::cmp::Ordering::Greater,
+            notes: "## Changes\n- Test release".into(),
+            setup: Some(format!("{base}setup.exe")),
+            portable: Some(format!("{base}portable.zip")),
+        });
+        render(&ctx, &mut app, vec![]);
+        for (x, name) in [(380., "setup.exe"), (720., "portable.zip")] {
+            let pos = pos2(x, 271.);
+            let mut urls = vec![];
+            for pressed in [true, false] {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 620.))),
+                    events: vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| app.render(ctx));
+                for cmd in out.platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(link) = cmd {
+                        urls.push(link.url);
+                    }
+                }
+            }
+            assert_eq!(urls, vec![format!("{base}{name}")]);
+        }
+        assert!(app.updates.available() && !app.updates.checking());
+    }
+
     #[test]
     fn settings_navigation_and_paste_cancel() {
         let ctx = Context::default();
@@ -795,9 +1228,10 @@ mod tests {
         render(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, pos2(740., 24.));
         assert!(app.panel == Some(Panel::Settings));
-        click(&ctx, &mut app, pos2(785., 128.));
+        click(&ctx, &mut app, pos2(101., 373.));
         assert!(app.page == Page::Keys);
-        click(&ctx, &mut app, pos2(120., 200.));
+        click(&ctx, &mut app, pos2(142., 24.));
+        assert!(!app.settings_open);
         assert!(app.panel.is_none());
         render(&ctx, &mut app, vec![Event::Paste("line 1\nline 2".into())]);
         for _ in 0..15 {

@@ -88,7 +88,14 @@ pub(super) fn switch(ui: &mut Ui, t: Theme, name: &str, value: &mut bool) -> boo
     hit.clicked()
 }
 
-fn slider(ui: &mut Ui, t: Theme, name: &str, value: &mut u8, end: u8, suffix: &str) -> bool {
+pub(super) fn slider(
+    ui: &mut Ui,
+    t: Theme,
+    name: &str,
+    value: &mut u8,
+    end: u8,
+    suffix: &str,
+) -> bool {
     let space = row(ui, 38.);
     label(
         ui.painter(),
@@ -204,6 +211,34 @@ impl Velox {
         caption(ui, crate::i18n::tr("Window"), t);
         dirty |= switch(ui, t, crate::i18n::tr("Rounded corners"), &mut s.rounded);
         dirty |= switch(ui, t, crate::i18n::tr("Always on top"), &mut s.topmost);
+        let dropdown = row(ui, 38.).shrink2(vec2(0., 2.));
+        let active = self.window.dropdown_active();
+        let title = if active {
+            crate::i18n::tr("Restore window")
+        } else {
+            crate::i18n::tr("Drop-down terminal")
+        };
+        if button(
+            ui,
+            dropdown,
+            &format!("{title}    {}", s.keys.display(Action::DropDown)),
+            t,
+            active,
+        ) {
+            self.window.toggle_dropdown();
+        }
+        dirty |= switch(
+            ui,
+            t,
+            crate::i18n::tr("Global shortcut for drop-down terminal"),
+            &mut s.global_dropdown,
+        );
+        if s.global_dropdown && self.window.shortcut_failed() {
+            ui.colored_label(
+                C::LIGHT_RED,
+                crate::i18n::tr("Shortcut unavailable. Choose a different one."),
+            );
+        }
         let row = row(ui, 36.);
         let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
         let name = if fullscreen {
@@ -222,44 +257,6 @@ impl Velox {
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
         ui.add_space(8.);
-        caption(ui, crate::i18n::tr("Workspace"), t);
-        dirty |= slider(
-            ui,
-            t,
-            crate::i18n::tr("Text padding"),
-            &mut s.padding,
-            32,
-            " px",
-        );
-        dirty |= switch(
-            ui,
-            t,
-            crate::i18n::tr("Copy on selection"),
-            &mut s.copy_selection,
-        );
-        caption(ui, crate::i18n::tr("Command line"), t);
-        dirty |= switch(ui, t, crate::i18n::tr("Local suggestions"), &mut s.hints);
-        if s.hints {
-            dirty |= choices(
-                ui,
-                t,
-                "hint-language",
-                &[
-                    crate::i18n::tr("Interface"),
-                    "Русский",
-                    "English",
-                    "Español",
-                ],
-                &mut s.hint_language,
-            );
-            ui.add_space(6.);
-            ui.colored_label(t.muted, crate::i18n::tr("→  Complete    ·    Esc  Dismiss"));
-            ui.add_space(4.);
-            ui.colored_label(
-                t.muted,
-                crate::i18n::tr("PowerShell and CMD show project info, Git branches and local path suggestions."),
-            );
-        }
         if dirty {
             self.save_soon(ui.ctx());
             ui.ctx().request_repaint();
@@ -301,7 +298,15 @@ impl Velox {
             self.save();
         }
         ui.add_space(6.);
+        let query = self.settings_query.trim().to_lowercase();
         for &a in Action::ALL {
+            if !Page::Keys.matches(&query)
+                && !query
+                    .split_whitespace()
+                    .all(|word| self.settings.keys.tip(a).to_lowercase().contains(word))
+            {
+                continue;
+            }
             let r = row(ui, 36.);
             let active = self.capture == Some(a);
             let hit = item(ui, ui.id().with(("key", a)), r, active, t);
@@ -366,7 +371,7 @@ impl Velox {
             crate::i18n::tr("Import palette from JSON…")
         };
         if button(ui, import, title, t, false) {
-            self.window.pick_theme = true;
+            self.window.dialog = Some(crate::window::Dialog::Theme);
         }
         if let Some(err) = self.window.theme_error {
             ui.colored_label(C::LIGHT_RED, err);
@@ -384,57 +389,8 @@ impl Velox {
         }
         ui.add_space(10.);
         let colors = self.settings.colors.colors();
-        let demo = row(ui, 82.);
-        let p = ui.painter();
-        p.rect_filled(demo, 8., colors[palette::BACKGROUND]);
-        let at = demo.min + vec2(14., 10.);
-        let font = FontId::monospace(13.);
-        let prompt = p.text(
-            at,
-            Align2::LEFT_TOP,
-            "PS D:\\work> ",
-            font.clone(),
-            colors[if self.settings.color_prompt {
-                palette::PROMPT
-            } else {
-                palette::TEXT
-            }],
-        );
-        let input = p.text(
-            prompt.right_top(),
-            Align2::LEFT_TOP,
-            "cargo test",
-            font.clone(),
-            colors[palette::TEXT],
-        );
-        p.rect_filled(
-            box_at(input.right() + 3., at.y, 2., 17.),
-            0.,
-            colors[palette::CURSOR],
-        );
-        for (i, text) in ["ok", "info", "warn", "error", "debug"].iter().enumerate() {
-            p.text(
-                at + vec2(i as f32 * 61., 23.),
-                Align2::LEFT_TOP,
-                text,
-                font.clone(),
-                colors[[2, 4, 3, 1, 5][i]],
-            );
-        }
-        p.rect_filled(
-            Rect::from_min_size(at + vec2(0., 46.), vec2(110., 18.)),
-            2.,
-            colors[palette::SELECTION],
-        );
-        p.text(
-            at + vec2(4., 46.),
-            Align2::LEFT_TOP,
-            crate::i18n::tr("selection"),
-            font,
-            C::WHITE,
-        );
         caption(ui, crate::i18n::tr("Terminal and interface"), t);
-        for j in 0..3 {
+        for j in 0..(palette::COUNT - palette::TEXT) / 2 {
             let line = row(ui, 32.);
             for col in 0..2 {
                 let i = palette::TEXT + j * 2 + col;
@@ -702,6 +658,7 @@ impl Velox {
                 {
                     if (matches!(i, 2 | 3) && self.tabs.len() < 2)
                         || (matches!(i, 4 | 5) && count <= 1)
+                        || (i == 6 && count == 1 && self.tabs[self.current].pinned)
                     {
                         continue;
                     }
@@ -741,19 +698,25 @@ impl Velox {
     }
 
     pub(super) fn close_group_ui(&mut self, ui: &Ui, r: Rect, t: Theme) {
-        let Some(idx) = self
+        let group = self
             .tabs
             .iter()
-            .position(|tab| Some(tab.id) == self.closing)
-        else {
+            .position(|tab| Some(tab.id) == self.closing);
+        if self.closing.is_some() && group.is_none() {
             self.panel = None;
             return;
+        }
+        let title = if group.is_some() {
+            crate::i18n::tr("Close the entire group?")
+        } else {
+            crate::i18n::tr("Close this window?")
         };
+        let sessions = group.map_or_else(|| self.running(), |idx| self.tabs[idx].panes.len());
         label(
             ui.painter(),
             r.min + vec2(20., 32.),
             Align2::LEFT_CENTER,
-            crate::i18n::tr("Close the entire group?"),
+            title,
             18.,
             t.text,
         );
@@ -762,10 +725,10 @@ impl Velox {
             r.min + vec2(20., 70.),
             Align2::LEFT_CENTER,
             localized_format!(
-                "All sessions in this group will end ({})",
-                "Будут завершены все сеансы группы ({})",
-                "Se cerrarán todas las sesiones del grupo ({})",
-                self.tabs[idx].panes.len()
+                "Shell sessions will end · {}",
+                "Будут завершены сеансы оболочек · {}",
+                "Se cerrarán las sesiones · {}",
+                sessions
             ),
             14.,
             t.muted,
@@ -782,11 +745,21 @@ impl Velox {
         if button(
             ui,
             box_at(r.right() - 170., r.bottom() - 54., 150., 34.),
-            crate::i18n::tr("Close group"),
+            if group.is_some() {
+                crate::i18n::tr("Close group")
+            } else {
+                crate::i18n::tr("Close window")
+            },
             t,
             true,
         ) {
-            self.remove_tab(ui.ctx(), idx);
+            if let Some(idx) = group {
+                self.remove_tab(ui.ctx(), idx);
+            } else {
+                self.close_approved = true;
+                self.panel = None;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
     }
 }

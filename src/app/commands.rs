@@ -24,6 +24,25 @@ fn chord(event: &Event, mods: Modifiers) -> Option<Chord> {
     }
 }
 
+fn number_tab(key: Key, mods: Modifiers) -> Option<usize> {
+    if !mods.ctrl || mods.alt || mods.shift {
+        return None;
+    }
+    [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ]
+    .iter()
+    .position(|k| *k == key)
+}
+
 impl Velox {
     fn adjust_transparency(&mut self, ctx: &Context, delta: i8) {
         let value = self
@@ -49,21 +68,67 @@ impl Velox {
     pub(super) fn perform(&mut self, ctx: &Context, action: Action, event: Option<Event>) {
         use Action::*;
         match action {
-            New => self.open(ctx, self.default_profile(), None),
-            Close => self.close(ctx, self.current, true),
-            Next | Prev if !self.tabs.is_empty() => {
-                let n = self.tabs.len();
-                self.select((self.current + if action == Next { 1 } else { n - 1 }) % n);
+            Workspaces => self.toggle(Panel::Workspaces),
+            ZoomPane => {
+                if let Some(tab) = self.tabs.get_mut(self.current).filter(|tab| tab.group()) {
+                    tab.zoomed = !tab.zoomed;
+                }
             }
-            Settings | Window => {
-                self.page = if action == Window {
-                    Page::Window
+            Reopen => self.reopen(ctx),
+            New => self.open(ctx, self.default_profile(), None),
+            Close if self.panel == Some(Panel::Settings) => self.close_settings(),
+            Close => self.close(ctx, self.current, true),
+            PinTab => self.pin_tab(self.current),
+            Next | Prev if !self.tabs.is_empty() => {
+                let n = self.tabs.len() + usize::from(self.settings_open);
+                let current = if self.panel == Some(Panel::Settings) {
+                    self.tabs.len()
                 } else {
-                    Page::Style
+                    self.current
                 };
-                self.toggle(Panel::Settings);
+                let idx = (current + if action == Next { 1 } else { n - 1 }) % n;
+                if idx == self.tabs.len() {
+                    self.toggle(Panel::Settings);
+                } else {
+                    self.select(idx);
+                }
+            }
+            Quick => self.toggle(Panel::Quick),
+            Focus => self.focus_mode = !self.focus_mode,
+            DropDown => self.window.toggle_dropdown(),
+            Settings => self.toggle(Panel::Settings),
+            Window => {
+                self.page = Page::Window;
+                self.settings_query.clear();
+                if self.panel != Some(Panel::Settings) {
+                    self.toggle(Panel::Settings);
+                }
             }
             Commands => self.toggle(Panel::Commands),
+            Complete => {
+                let ready = self.settings.hints
+                    && self.active().is_some_and(|p| {
+                        crate::hints::prompt(
+                            p.session.parser.lock().unwrap().screen(),
+                            p.session.profile.name,
+                        )
+                        .is_some()
+                    });
+                if ready {
+                    self.toggle(Panel::Suggestions);
+                } else if let Some(Event::Key {
+                    key: Key::Space,
+                    modifiers,
+                    ..
+                }) = event
+                {
+                    if modifiers.ctrl {
+                        if let Some(pane) = self.active() {
+                            pane.send(vec![0]);
+                        }
+                    }
+                }
+            }
             Hints => {
                 self.settings.hints = !self.settings.hints;
                 self.save_soon(ctx);
@@ -106,6 +171,15 @@ impl Velox {
                     };
                 }
             }
+            CopyOutput => {
+                if let Some(output) = self.active().and_then(|p| p.session.last_output()) {
+                    ctx.copy_text(output);
+                    self.notice(crate::i18n::tr("Output copied"));
+                    self.error = None;
+                } else {
+                    self.error = Some(crate::i18n::tr("No command output available").into());
+                }
+            }
             Copy => {
                 if let Some(p) = self.active() {
                     p.copy(ctx);
@@ -124,7 +198,7 @@ impl Velox {
                     Smaller => (self.settings.font - 1.).max(10.),
                     _ => 16.,
                 };
-                self.save();
+                self.save_soon(ctx);
             }
             PageUp | PageDown => {
                 if let Some(p) = self.active() {
@@ -137,11 +211,18 @@ impl Velox {
     }
 
     pub(super) fn keyboard(&mut self, ctx: &Context) {
+        if ctx.memory(|m| m.any_popup_open()) || chrome::context_open(ctx) {
+            return;
+        }
         let mods = ctx.input(|i| i.modifiers);
         if self.panel.is_some() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 if self.capture.take().is_none() {
-                    self.panel = None;
+                    if self.panel == Some(Panel::Settings) {
+                        self.close_settings();
+                    } else {
+                        self.panel = None;
+                    }
                 }
                 self.key_error.clear();
                 self.pending.clear();
@@ -163,7 +244,47 @@ impl Velox {
                         Err(error) => self.key_error = error,
                     }
                 }
+            } else if self.panel == Some(Panel::Settings) {
+                let action = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter(|e| !matches!(e, Event::Key { repeat: true, .. }))
+                        .find_map(|e| chord(e, mods).and_then(|c| self.settings.keys.lookup(c)))
+                });
+                if let Some(
+                    a @ (Action::New
+                    | Action::Next
+                    | Action::Prev
+                    | Action::Close
+                    | Action::Settings
+                    | Action::Quick
+                    | Action::DropDown
+                    | Action::Window
+                    | Action::Fullscreen),
+                ) = action
+                {
+                    self.perform(ctx, a, None);
+                } else if action.is_none() {
+                    if let Some(index) = ctx.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            Event::Key {
+                                key,
+                                physical_key,
+                                modifiers,
+                                pressed: true,
+                                ..
+                            } => number_tab(physical_key.unwrap_or(*key), *modifiers),
+                            _ => None,
+                        })
+                    }) {
+                        self.select(index);
+                    }
+                }
             }
+            return;
+        }
+        if self.focus_mode && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.focus_mode = false;
             return;
         }
         if self.drag.source.is_some() {
@@ -197,6 +318,19 @@ impl Velox {
                     delta, modifiers, ..
                 } if modifiers.ctrl && modifiers.shift && delta.y != 0. => {
                     self.adjust_transparency(ctx, if delta.y > 0. { -5 } else { 5 });
+                }
+                Event::MouseWheel {
+                    delta, modifiers, ..
+                } if modifiers.ctrl && delta.y != 0. => {
+                    self.perform(
+                        ctx,
+                        if delta.y > 0. {
+                            Action::Larger
+                        } else {
+                            Action::Smaller
+                        },
+                        None,
+                    );
                 }
                 Event::Text(s) if !s.is_empty() => {
                     if skip_alt_text {
@@ -238,6 +372,14 @@ impl Velox {
                     } else {
                         key
                     };
+                    if let Some(index) = number_tab(code, m) {
+                        if self.settings_open && index == self.tabs.len() {
+                            self.toggle(Panel::Settings);
+                            break;
+                        }
+                        self.select(index);
+                        continue;
+                    }
                     let lang = self.settings.hints_locale();
                     let hints = self.settings.hints;
                     let Some(pane) = self.active() else { continue };
@@ -260,7 +402,12 @@ impl Velox {
                     }
                     let exited = pane.session.status.lock().unwrap().is_some();
                     if exited && code == Key::Enter {
-                        match Session::open(pane.session.profile.clone(), ctx, pane.session.size) {
+                        match Session::open_in(
+                            pane.session.profile.clone(),
+                            ctx,
+                            pane.session.size,
+                            pane.session.directory.clone(),
+                        ) {
                             Ok(session) => {
                                 let title = std::mem::take(&mut pane.title);
                                 *pane = Pane::new(session);

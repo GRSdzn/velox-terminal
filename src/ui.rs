@@ -25,7 +25,7 @@ impl Theme {
         if !self.motion {
             return u8::from(on) as f32;
         }
-        let v = ctx.animate_bool_with_time(id, on, seconds * 0.52);
+        let v = ctx.animate_bool_with_time(id, on, seconds.min(0.13));
         v * v * (3. - 2. * v)
     }
     pub fn hover(self, resp: &Response) -> f32 {
@@ -35,7 +35,7 @@ impl Theme {
         if !self.motion {
             return x;
         }
-        ctx.animate_value_with_time(id, x, 0.065)
+        ctx.animate_value_with_time(id, x, 0.10)
     }
     pub fn animated(ctx: &Context, choice: usize, motion: bool) -> Self {
         let target = Self {
@@ -60,6 +60,7 @@ impl Theme {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Folder,
     Commands,
     Stack,
     Detach,
@@ -71,12 +72,15 @@ pub enum Icon {
     SplitRight,
     SplitDown,
     Gear,
+    Tune,
+    Update,
+    Pin,
+    Chevron,
     Maximize,
     Restore,
     Grid,
     Keyboard,
     Check,
-    Arrow,
     Text,
 }
 
@@ -95,6 +99,43 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
         );
     };
     match icon {
+        Chevron => {
+            line(-2.5, -5., 2.5, 0.);
+            line(2.5, 0., -2.5, 5.);
+        }
+        Pin => {
+            line(-4., -6., 4., -6.);
+            line(-3., -6., -3., -1.);
+            line(3., -6., 3., -1.);
+            line(-3., -1., -5., 2.);
+            line(3., -1., 5., 2.);
+            line(-5., 2., 5., 2.);
+            line(0., 2., 0., 7.);
+        }
+        Update => {
+            line(0., -7., 0., 3.);
+            line(-4., -1., 0., 3.);
+            line(0., 3., 4., -1.);
+            line(-7., 3., -7., 7.);
+            line(-7., 7., 7., 7.);
+            line(7., 7., 7., 3.);
+        }
+        Tune => {
+            for (x, y) in [(-3., -5.), (3., 0.), (-1., 5.)] {
+                line(-7., y, x - 2., y);
+                line(x + 2., y, 7., y);
+                p.circle_stroke(at + vec2(x, y), 1.75, stroke);
+            }
+        }
+        Folder => {
+            line(-8., -6., -2., -6.);
+            line(-2., -6., 0., -4.);
+            line(0., -4., 7., -4.);
+            line(7., -4., 7., 6.);
+            line(7., 6., -8., 6.);
+            line(-8., 6., -8., -6.);
+            line(-7., -1., 6., -1.);
+        }
         Commands => {
             frame(0., 0., 17., 13., 3);
             line(-5., -3., -2., 0.);
@@ -127,11 +168,6 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
         Down => {
             line(-4.3, -2., 0., 2.3);
             line(0., 2.3, 4.3, -2.);
-        }
-        Arrow => {
-            line(0., 6., 0., -6.);
-            line(-4., -2., 0., -6.);
-            line(0., -6., 4., -2.);
         }
         Check => {
             line(-5., 0., -1.6, 3.5);

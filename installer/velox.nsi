@@ -11,11 +11,14 @@ RequestExecutionLevel user
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VeloxTerminal"
 !define VERB "VeloxTerminal.OpenHere"
 !ifndef VERSION
-!define VERSION "0.1.0"
+!define VERSION "0.3.1"
+!endif
+!ifndef OUTPUT_DIR
+!define OUTPUT_DIR "..\dist"
 !endif
 
 Name "${NAME}"
-OutFile "..\dist\velox-terminal-${VERSION}-windows-x64-setup.exe"
+OutFile "${OUTPUT_DIR}\velox-terminal-${VERSION}-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Velox Terminal"
 InstallDirRegKey HKCU "${APPKEY}" "Path"
 SetCompressor /SOLID lzma
@@ -123,6 +126,30 @@ Function .onInit
   SetRegView 64
   ${IfNot} ${RunningX64}
     Abort
+  ${EndIf}
+  ; Keep both choices editable when updating an existing installation.
+  ReadRegStr $0 HKCU "${APPKEY}" "Path"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\velox.exe"
+    ReadRegStr $1 HKCU "Software\Classes\Directory\shell\${VERB}\command" ""
+    ${If} $1 != ""
+      !insertmacro SelectSection ${Explorer}
+    ${EndIf}
+    ; The user can change the language in Velox after installation.
+    ClearErrors
+    FileOpen $1 "$0\velox.lang" r
+    ${IfNot} ${Errors}
+      FileRead $1 $2 2
+      FileClose $1
+      ${If} $2 == "ru"
+        StrCpy $LANGUAGE ${LANG_RUSSIAN}
+      ${ElseIf} $2 == "es"
+        StrCpy $LANGUAGE ${LANG_SPANISH}
+      ${ElseIf} $2 == "en"
+        StrCpy $LANGUAGE ${LANG_ENGLISH}
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
   ${EndIf}
   IfSilent silent
   !insertmacro MUI_LANGDLL_DISPLAY

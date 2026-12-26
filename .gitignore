@@ -4,6 +4,8 @@ target/
 *.log
 *.tmp
 velox.ini
+velox.workspaces.json
+velox.session.json
 velox.lang
 dist/
 *.pdb

@@ -6,7 +6,11 @@ pub const CURSOR: usize = 18;
 pub const SELECTION: usize = 19;
 pub const ACCENT: usize = 20;
 pub const PROMPT: usize = 21;
-pub const COUNT: usize = 22;
+pub const COMMAND: usize = 22;
+pub const OPTION: usize = 23;
+pub const ARGUMENT: usize = 24;
+pub const OPERATOR: usize = 25;
+pub const COUNT: usize = 26;
 pub const NAMES: [&str; 5] = ["Mint", "Iris", "Lagoon", "Amber", "Custom"];
 pub const CUSTOM: usize = 4;
 pub const LABELS: [&str; COUNT] = [
@@ -32,6 +36,10 @@ pub const LABELS: [&str; COUNT] = [
     "Selection",
     "Interface accent",
     "Prompt path",
+    "Command",
+    "Option",
+    "Argument",
+    "Operator",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,22 +62,26 @@ impl Palette {
             1 => [
                 0x282238, 0xff7897, 0x93e2c1, 0xfacb86, 0x90adff, 0xd1a5ff, 0x7adce7, 0xdcd6ed,
                 0x817699, 0xffa3ba, 0xb7f9d6, 0xffe6af, 0xb8caff, 0xecc3ff, 0xaff6f9, 0xffffff,
-                0xe9e1fa, 0x191622, 0xd9abff, 0x604e8c, 0xc3a0ff, 0xc4a2ff,
+                0xe9e1fa, 0x191622, 0xd9abff, 0x604e8c, 0xc3a0ff, 0xc4a2ff, 0x94d6ff, 0xffcb8b,
+                0xc3ebd5, 0xf7a2c9,
             ],
             2 => [
                 0x203847, 0xff8681, 0x6ae8bf, 0xffd57f, 0x63acff, 0xa7a0ff, 0x57d5ef, 0xc4e4f6,
                 0x7a97b0, 0xffada6, 0x9fffd9, 0xffe5a5, 0x99ceff, 0xd2c6ff, 0x90f4ff, 0xf2fcff,
-                0xdbefff, 0x101e29, 0x76e4ff, 0x245878, 0x67cfff, 0x74d9ff,
+                0xdbefff, 0x101e29, 0x76e4ff, 0x245878, 0x67cfff, 0x74d9ff, 0x8ebcff, 0xecc484,
+                0xb7e6d7, 0xd3a6ff,
             ],
             3 => [
                 0x352c27, 0xff7c73, 0xa7d688, 0xf7ba60, 0x90b4eb, 0xe6a1cc, 0x74cfb5, 0xe7d7c3,
                 0x988772, 0xffac91, 0xcef8a4, 0xffdb91, 0xb4d8ff, 0xffc7e1, 0xb3efd9, 0xfff9ed,
-                0xf3dfc5, 0x1b1715, 0xffcb71, 0x725335, 0xffbc66, 0xffbf77,
+                0xf3dfc5, 0x1b1715, 0xffcb71, 0x725335, 0xffbc66, 0xffbf77, 0xffd999, 0xb5c8ff,
+                0xd3e3bb, 0xff99b4,
             ],
             _ => [
                 0x262b38, 0xff788c, 0x7cdea6, 0xf7ce80, 0x75afff, 0xc49bfa, 0x62dce5, 0xcbd6e3,
                 0x79879d, 0xffa0ae, 0xa5f3c1, 0xffe3a1, 0xa6caff, 0xe1baff, 0x94f3ee, 0xf9fcff,
-                0xe0e6f0, 0x101319, 0x62e2be, 0x305b65, 0x62e2be, 0x7ee6c4,
+                0xe0e6f0, 0x101319, 0x62e2be, 0x305b65, 0x62e2be, 0x7ee6c4, 0x94bcff, 0xf7ce80,
+                0xcdd8e9, 0xcfabff,
             ],
         }
         .map(rgb);
@@ -133,6 +145,10 @@ fn scheme(text: &str) -> Result<[Option<C>; COUNT], &'static str> {
         "selectionBackground",
         "accent",
         "prompt",
+        "command",
+        "option",
+        "argument",
+        "operator",
     ];
     const INVALID: &str = "Choose one JSON scheme with string values";
     fn quoted<'a>(input: &mut &'a str) -> Result<&'a str, &'static str> {

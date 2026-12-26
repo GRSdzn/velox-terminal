@@ -1,12 +1,23 @@
+mod dropdown;
+
 use crate::config::Settings;
 use eframe::egui::{Context, ViewportCommand, WindowLevel};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Dialog {
+    Font,
+    Theme,
+    Import,
+    Export,
+}
+
 #[derive(Default)]
 pub struct Window {
-    pub pick_font: bool,
-    pub pick_theme: bool,
+    dropdown: dropdown::DropDown,
+    pub dialog: Option<Dialog>,
+    pub pending_import: Option<Settings>,
     pub theme_error: Option<&'static str>,
     pub font_error: Option<&'static str>,
     pub blur_failed: bool,
@@ -19,15 +30,19 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn toggle_dropdown(&mut self) {
+        self.dropdown.toggle();
+    }
+
+    pub fn dropdown_active(&self) -> bool {
+        self.dropdown.active()
+    }
+
+    pub fn shortcut_failed(&self) -> bool {
+        self.dropdown.shortcut_failed()
+    }
+
     pub fn update(&mut self, frame: &eframe::Frame, ctx: &Context, settings: &Settings) {
-        if self.topmost != Some(settings.topmost) {
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if settings.topmost {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            }));
-            self.topmost = Some(settings.topmost);
-        }
         let Ok(handle) = frame.window_handle() else {
             return;
         };
@@ -35,6 +50,16 @@ impl Window {
             return;
         };
         let hwnd = win.hwnd.get() as _;
+        self.dropdown.update(hwnd, ctx, settings);
+        let topmost = settings.topmost || self.dropdown_active();
+        if self.topmost != Some(topmost) {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if topmost {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            }));
+            self.topmost = Some(topmost);
+        }
         if !self.initialized {
             // Use DWM composition with the normal 8-bit alpha framebuffer.
             // Requesting WGL_TRANSPARENT_ARB instead requires a colour-key format
@@ -165,36 +190,57 @@ fn set_blur(hwnd: windows_sys::Win32::Foundation::HWND, enabled: bool) -> bool {
     }
 }
 
-pub fn file_dialog(frame: &eframe::Frame, theme: bool) -> Option<String> {
+pub fn file_dialog(frame: &eframe::Frame, kind: Dialog) -> Option<String> {
     use windows_sys::core::w;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let RawWindowHandle::Win32(win) = frame.window_handle().ok()?.as_raw() else {
         return None;
     };
     let mut buf = vec![0u16; 32768];
+    let save = kind == Dialog::Export;
+    if save {
+        for (out, ch) in buf.iter_mut().zip("velox-settings.json".encode_utf16()) {
+            *out = ch;
+        }
+    }
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: win.hwnd.get() as _,
-        lpstrFilter: if theme {
-            match crate::i18n::language() {
+        lpstrDefExt: if save { w!("json") } else { std::ptr::null() },
+        lpstrFilter: match kind {
+            Dialog::Theme => match crate::i18n::language() {
                 1 => w!("Color scheme (*.json)\0*.json\0"),
                 2 => w!("Paleta de colores (*.json)\0*.json\0"),
                 _ => w!("Цветовая схема (*.json)\0*.json\0"),
-            }
-        } else {
-            match crate::i18n::language() {
+            },
+            Dialog::Font => match crate::i18n::language() {
                 1 => w!("Fonts (*.ttf, *.otf)\0*.ttf;*.otf\0"),
                 2 => w!("Fuentes (*.ttf, *.otf)\0*.ttf;*.otf\0"),
                 _ => w!("Шрифты (*.ttf, *.otf)\0*.ttf;*.otf\0"),
-            }
+            },
+            Dialog::Import | Dialog::Export => w!("Velox Terminal (*.json)\0*.json\0"),
         },
         lpstrFile: buf.as_mut_ptr(),
         nMaxFile: buf.len() as u32,
-        Flags: OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER,
+        Flags: OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | OFN_EXPLORER
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
         ..Default::default()
     };
     // SAFETY: modal call with a live parent and a writable UTF-16 buffer of nMaxFile units.
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+    if unsafe {
+        if save {
+            GetSaveFileNameW(&mut dialog)
+        } else {
+            GetOpenFileNameW(&mut dialog)
+        }
+    } == 0
+    {
         return None;
     }
     String::from_utf16(&buf[..buf.iter().position(|&x| x == 0)?]).ok()

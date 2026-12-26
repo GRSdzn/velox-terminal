@@ -4,9 +4,9 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Chord {
     pub key: Key,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
+    pub(crate) ctrl: bool,
+    pub(crate) alt: bool,
+    pub(crate) shift: bool,
 }
 impl Chord {
     pub fn new(key: Key, m: Modifiers) -> Self {
@@ -76,6 +76,9 @@ macro_rules! commands {
 
 commands! {
     New=>("New tab","Ctrl+Shift+T"),
+    Workspaces=>("Workspaces","Ctrl+Shift+S"),
+    Reopen=>("Reopen closed tab or pane","Ctrl+Shift+R"),
+    ZoomPane=>("Toggle pane zoom","Ctrl+Shift+Enter"),
     Close=>("Close pane or tab","Ctrl+Shift+W"),
     Next=>("Next tab","Ctrl+Tab"),
     Prev=>("Previous tab","Ctrl+Shift+Tab"),
@@ -90,14 +93,20 @@ commands! {
     UpPane=>("Focus up","Alt+Up"),
     DownPane=>("Focus down","Alt+Down"),
     Find=>("Search history","Ctrl+Shift+F"),
+    Quick=>("Quick appearance","Ctrl+Shift+Comma"),
+    PinTab=>("Pin or unpin tab","Ctrl+Alt+P"),
+    Focus=>("Focus mode","Ctrl+Shift+F11"),
+    DropDown=>("Drop-down terminal","Ctrl+Alt+Space"),
     Settings=>("Settings","Ctrl+Comma"),
     Commands=>("Command palette","Ctrl+Shift+K"),
+    Complete=>("Show completions","Ctrl+Space"),
     Hints=>("Local suggestions","Ctrl+Alt+H"),
     Window=>("Window and transparency","Ctrl+Alt+Comma"),
     Fullscreen=>("Full screen","F11"),
     Pin=>("Always on top","Ctrl+Alt+T"),
     MoreTransparent=>("Increase transparency","Ctrl+Shift+Minus"),
     LessTransparent=>("Decrease transparency","Ctrl+Shift+Equals"),
+    CopyOutput=>("Copy last command output","Ctrl+Alt+C"),
     Copy=>("Copy","Ctrl+Shift+C"),
     Paste=>("Paste","Ctrl+Shift+V"),
     Larger=>("Increase font size","Ctrl+Equals"),

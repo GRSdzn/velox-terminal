@@ -1,3 +1,53 @@
+# Velox Terminal v0.3.1
+
+## Manual updates
+
+- Open Settings → Updates to check the latest stable GitHub release. Velox makes no update requests when it starts.
+- Read the release notes and compare the published version with the running version.
+- Choose the Windows x64 installer or portable ZIP. Your browser handles the download. Save your work and close Velox before replacing the application.
+- When updating, the installer preselects your language and File Explorer integration preference. You can change both during setup.
+- If the GitHub API is rate-limited, Velox checks the public release page and reads the changelog for the published tag.
+
+---
+
+# Velox Terminal v0.3.0
+
+Settings now open in their own tab. Keep a section and its search open as you switch between shells, or press **Ctrl+Shift+,** to tune the live terminal.
+
+## Highlights
+
+- **Workspace**. Pin tabs, collapse groups in the sidebar and switch panes from the group count in compact mode. Split panes share a single set of headers. Right-click a title for actions.
+- **Focus and drop-down modes**. Press **Ctrl+Shift+F11** for a single pane or **Ctrl+Alt+Space** to dock Velox above other windows. A global shortcut is optional.
+- **Command feedback**. Click the duration to copy the last output. Shells with OSC 133 or 633 integration can report exit codes. Optional alerts link back to the pane that finished.
+- **Appearance**. Preview the actual font and palette, customize four command colors, adjust cursor opacity and blinking, and toggle line highlights and separators.
+- **Portable preferences**. Import and export a JSON file with colors, shortcuts and other settings. Local font paths and session data are excluded.
+
+## Compatibility
+
+Existing INI files and saved workspaces are supported. Output detection depends on the prompt or shell markers and the retained scrollback. A resize can invalidate a result. The installer and portable executable are unsigned.
+
+---
+
+# Velox Terminal v0.2.0
+
+Save a project layout, pick up where you left off and move between shells without losing your place.
+
+## Highlights
+
+- **Workspaces** save tabs, group layouts, profiles, pane names, local folders, split ratios and focus. Open them with **Ctrl+Shift+S**. Enable session restore to reuse the last layout at startup. Explorer launches still open your chosen folder.
+- **Pane controls** include zoom, a double-click divider reset and **Ctrl+Shift+R** to reopen a closed tab or pane. Closing a window with multiple live sessions asks for confirmation by default.
+- **Search** supports case sensitivity, regular expressions, highlighted matches, counts and navigation in both directions. Use **Ctrl+Shift+F**, then **Enter** or **Shift+Enter**.
+- **Local completions** offer a filterable list with **Ctrl+Space** after you enable suggestions. The command palette also searches open tabs and accepts partial matches.
+- **Mouse controls** include file drops, Ctrl+click web links, word and line selection, a draggable history scrollbar, Ctrl+wheel font zoom and mouse reports for compatible console applications.
+- **Settings** now have six searchable sections, a live preview and a compact layout for smaller windows. All new controls are available in English, Russian and Spanish.
+- **Rendering** reuses styled text runs when the grid is unchanged. Hidden tabs signal new activity once while their output continues to be parsed. The terminal parser is now vt100 0.18.1.
+
+## Upgrade notes
+
+Existing preferences and custom key bindings are retained. The installer and portable build are unsigned. Saved workspaces contain profile names and paths in plain text beside the executable. Keep those files private. Restoring a layout starts fresh processes without replaying commands or recovering scrollback. Standard PowerShell and CMD prompts provide the most reliable folder tracking.
+
+---
+
 # Velox Terminal v0.1.0
 
 The first Windows x64 release of Velox brings live shell sessions, tab groups and local completions into one Rust application.

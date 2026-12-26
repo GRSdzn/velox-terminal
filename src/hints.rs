@@ -52,12 +52,28 @@ pub struct Prompt {
     room: usize,
 }
 
+pub fn directory(screen: &Screen, profile: &str) -> Option<std::path::PathBuf> {
+    let (row, _) = screen.cursor_position();
+    let line = screen.rows(0, screen.size().1.get()).nth(row as usize)?;
+    let line = match profile {
+        "CMD" => line.as_str(),
+        "PowerShell" | "PowerShell 7" | "PSReadLine" => line.strip_prefix("PS ")?,
+        _ => return None,
+    };
+    let (path, _) = line.split_once('>')?;
+    (path.get(1..3) == Some(":\\")
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && !path[3..].contains(':')
+        && !path.chars().any(char::is_control))
+    .then(|| path.into())
+}
+
 pub fn prompt(screen: &Screen, profile: &str) -> Option<Prompt> {
     if screen.alternate_screen() || screen.hide_cursor() || screen.scrollback() != 0 {
         return None;
     }
     let (row, col) = screen.cursor_position();
-    let cols = screen.size().1;
+    let cols = screen.size().1.get();
     if col < 2
         || col >= cols
         || (col..cols).any(|x| {
@@ -72,7 +88,7 @@ pub fn prompt(screen: &Screen, profile: &str) -> Option<Prompt> {
     for x in 0..col {
         let c = screen.cell(row, x)?;
         if c.has_contents() {
-            line.push_str(&c.contents())
+            line.push_str(c.contents())
         } else if !c.is_wide_continuation() {
             line.push(' ')
         }
@@ -103,39 +119,49 @@ pub fn prompt(screen: &Screen, profile: &str) -> Option<Prompt> {
 }
 
 pub fn suggest(p: &Prompt, project: &crate::project::Project, language: usize) -> Option<Hint> {
-    let prefix = p.prefix.as_str();
-    let shell = p.shell;
-    if prefix.len() >= 2 {
-        if let Some(hint) = project.suggest(p, language) {
-            return (unicode_width::UnicodeWidthStr::width(hint.suffix.as_str()) <= p.room)
-                .then_some(hint);
-        }
-    }
-    if prefix.len() < 2 || !prefix.is_ascii() {
+    if p.prefix.len() < 2 {
         return None;
     }
-    COMMANDS.iter().find_map(|&(scope, cmd, en)| {
-        if scope != "*" && scope != shell {
-            return None;
+    candidates(p, project, language, 1).into_iter().next()
+}
+
+pub fn candidates(
+    p: &Prompt,
+    project: &crate::project::Project,
+    language: usize,
+    limit: usize,
+) -> Vec<Hint> {
+    let fits = |s: &str| unicode_width::UnicodeWidthStr::width(s) <= p.room;
+    let prefix = p.prefix.as_str();
+    let mut list = project.suggestions(p, language, limit);
+    list.retain(|h| fits(&h.suffix));
+    for &(scope, cmd, en) in COMMANDS {
+        if list.len() >= limit {
+            break;
         }
-        let head = cmd.get(..prefix.len())?;
-        if head == prefix || (scope == "ps" && prefix.eq_ignore_ascii_case(head)) {
+        if scope != "*" && scope != p.shell {
+            continue;
+        }
+        let Some(head) = cmd.get(..prefix.len()) else {
+            continue;
+        };
+        if head == prefix || scope == "ps" && prefix.eq_ignore_ascii_case(head) {
             let suffix = &cmd[prefix.len()..];
-            if !suffix.is_empty() && suffix.len() <= p.room {
-                return Some(Hint {
+            if !suffix.is_empty() && fits(suffix) && !list.iter().any(|h| h.suffix == suffix) {
+                list.push(Hint {
                     suffix: suffix.into(),
                     description: crate::i18n::translate(language, en),
                 });
             }
         }
-        None
-    })
+    }
+    list
 }
 
 #[test]
 fn completions_follow_visible_prompt() {
     let check = |s: &str, p: &str, en| {
-        let mut parser = vt100::Parser::new(8, 80, 5);
+        let mut parser = crate::session::new_parser(8, 80, 5);
         parser.process(s.as_bytes());
         suggest(&prompt(parser.screen(), p)?, &Default::default(), en)
     };

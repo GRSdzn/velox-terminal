@@ -4,12 +4,13 @@ use portable_pty::{native_pty_system, ChildKiller, PtySize};
 use std::{
     io::{Read, Write},
     sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Sender},
         Arc, Mutex,
     },
     thread,
 };
-use vt100::Parser;
+pub type Parser = vt100::Parser<crate::activity::Activity>;
 
 pub const HISTORY: usize = 5000;
 
@@ -21,6 +22,11 @@ enum Request {
 
 pub struct Session {
     pub profile: Profile,
+    pub directory: Option<std::path::PathBuf>,
+    revision: Arc<AtomicU64>,
+    unread: Arc<AtomicBool>,
+    completed: Arc<AtomicBool>,
+    pub last: Option<crate::activity::Completion>,
     pub parser: Arc<Mutex<Parser>>,
     pub status: Arc<Mutex<Option<String>>>,
     tx: Sender<Request>,
@@ -37,16 +43,36 @@ fn dimensions((rows, cols): (u16, u16)) -> PtySize {
     }
 }
 
+pub fn new_parser(rows: u16, cols: u16, history: usize) -> Parser {
+    Parser::new_with_callbacks(
+        rows.try_into().unwrap(),
+        cols.try_into().unwrap(),
+        history,
+        Default::default(),
+    )
+}
+
 impl Session {
     pub fn open(profile: Profile, ctx: &egui::Context, size: (u16, u16)) -> anyhow::Result<Self> {
+        Self::open_in(profile, ctx, size, std::env::current_dir().ok())
+    }
+
+    pub fn open_in(
+        profile: Profile,
+        ctx: &egui::Context,
+        size: (u16, u16),
+        directory: Option<std::path::PathBuf>,
+    ) -> anyhow::Result<Self> {
         let pair = native_pty_system().openpty(dimensions(size))?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
-        let mut child = pair.slave.spawn_command(profile.command())?;
+        let mut child = pair
+            .slave
+            .spawn_command(profile.command(directory.as_deref()))?;
         let killer = child.clone_killer();
         drop(pair.slave);
         let master = pair.master;
-        let parser = Arc::new(Mutex::new(Parser::new(size.0, size.1, HISTORY)));
+        let parser = Arc::new(Mutex::new(new_parser(size.0, size.1, HISTORY)));
         let status = Arc::new(Mutex::new(None));
         let (tx, rx) = mpsc::channel();
         // portable-pty requests PSEUDOCONSOLE_INHERIT_CURSOR on Windows.
@@ -56,6 +82,13 @@ impl Session {
 
         // ConPTY uses synchronous pipes. Keep draining output while closing the master.
         let output = parser.clone();
+        let revision = Arc::new(AtomicU64::new(0));
+        let generation = revision.clone();
+        let unread = Arc::new(AtomicBool::new(false));
+        let dirty = unread.clone();
+        let completed = Arc::new(AtomicBool::new(false));
+        let done = completed.clone();
+        let name = profile.name;
         let repaint = ctx.clone();
         thread::spawn(move || {
             let mut buf = [0; 32768];
@@ -63,8 +96,21 @@ impl Session {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        output.lock().unwrap().process(&buf[..n]);
-                        repaint.request_repaint();
+                        let first_unread = {
+                            let mut parser = output.lock().unwrap();
+                            parser.process(&buf[..n]);
+                            generation.fetch_add(1, Ordering::Release);
+                            let (screen, activity) = parser.screen_and_callbacks_mut();
+                            let finished = activity.observe(screen, name);
+                            if finished {
+                                done.store(true, Ordering::Release);
+                            }
+                            !dirty.swap(true, Ordering::Relaxed) || finished
+                        };
+                        // A hidden tab needs one activity indicator, not a frame per read.
+                        if first_unread {
+                            repaint.request_repaint();
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -119,6 +165,11 @@ impl Session {
         });
         Ok(Self {
             profile,
+            directory,
+            revision,
+            unread,
+            completed,
+            last: None,
             parser,
             status,
             tx,
@@ -127,18 +178,55 @@ impl Session {
         })
     }
 
+    pub fn poll_completion(&mut self) -> Option<crate::activity::Completion> {
+        if !self.completed.load(Ordering::Acquire) {
+            return None;
+        }
+        let parser = self.parser.lock().unwrap();
+        self.completed.store(false, Ordering::Relaxed);
+        self.last = parser.callbacks().last;
+        self.last
+    }
+
+    pub fn last_output(&self) -> Option<String> {
+        let mut parser = self.parser.lock().unwrap();
+        let (screen, activity) = parser.screen_and_callbacks_mut();
+        activity.copy(screen)
+    }
+
+    pub fn unread(&self) -> bool {
+        self.unread.load(Ordering::Relaxed)
+    }
+
+    // Called with the parser locked, before painting its latest revision.
+    pub fn acknowledge(&self) {
+        self.unread.store(false, Ordering::Relaxed);
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     pub fn resize(&mut self, size: (u16, u16)) {
         if self.size == size {
             return;
         }
         self.size = size;
-        self.parser.lock().unwrap().set_size(size.0, size.1);
+        let mut parser = self.parser.lock().unwrap();
+        parser.callbacks_mut().reset_rows();
+        parser.set_size(size.0.try_into().unwrap(), size.1.try_into().unwrap());
+        self.revision.fetch_add(1, Ordering::Release);
         let _ = self.tx.send(Request::Resize(dimensions(size)));
     }
 
     pub fn send(&self, data: impl Into<Vec<u8>>) {
-        self.parser.lock().unwrap().set_scrollback(0);
-        let _ = self.tx.send(Request::Write(data.into()));
+        let data = data.into();
+        let mut p = self.parser.lock().unwrap();
+        let (screen, activity) = p.screen_and_callbacks_mut();
+        screen.set_scrollback(0);
+        activity.submit(screen, self.profile.name, &data);
+        drop(p);
+        let _ = self.tx.send(Request::Write(data));
     }
 }
 
@@ -162,11 +250,11 @@ impl Drop for Session {
 
 #[test]
 fn handles_streaming_utf8_color_and_history() {
-    let mut p = Parser::new(2, 20, HISTORY);
+    let mut p = new_parser(2, 20, HISTORY);
     for byte in "\x1b[31mПривет\x1b[m\r\n2\r\n3".as_bytes() {
         p.process(&[*byte]);
     }
-    p.set_scrollback(HISTORY);
+    p.screen_mut().set_scrollback(HISTORY);
     assert_eq!(p.screen().scrollback(), 1);
     assert!(p.screen().contents().starts_with("Привет"));
     assert_eq!(
@@ -246,6 +334,19 @@ fn check_shell(name: &str, command: &str, expected: &str) {
         );
         thread::sleep(Duration::from_millis(25));
     }
+    while term.poll_completion().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(11),
+            "no command boundary from {name}: {:?}",
+            term.parser.lock().unwrap().screen().contents()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = term.last_output().unwrap();
+    assert!(
+        output.contains(expected) && !output.contains(command.trim()),
+        "{name}: {output:?}"
+    );
     term.send(b"exit\r".to_vec());
     while term.status.lock().unwrap().is_none() {
         assert!(

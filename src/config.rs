@@ -19,7 +19,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn command(&self) -> CommandBuilder {
+    pub fn command(&self, directory: Option<&std::path::Path>) -> CommandBuilder {
         let mut cmd = CommandBuilder::new(&self.exe);
         for arg in self.args {
             cmd.arg(*arg);
@@ -27,9 +27,16 @@ impl Profile {
         if self.name == "Git Bash" {
             cmd.env("CHERE_INVOKING", "1");
         }
+        // portable-pty merges the registry environment over the parent on Windows.
+        // Preserve the launching shell's active toolchain and temporary directory.
+        for key in ["PATH", "TEMP", "TMP", "CARGO_HOME", "RUSTUP_HOME"] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        if let Ok(dir) = env::current_dir() {
+        if let Some(dir) = directory {
             cmd.cwd(dir);
         }
         cmd
@@ -83,6 +90,8 @@ pub fn profiles() -> Vec<Profile> {
 
 #[derive(Clone)]
 pub struct Settings {
+    pub confirm_exit: bool,
+    pub restore_session: bool,
     pub blur: bool,
     pub hints: bool,
     pub hint_language: usize,
@@ -92,6 +101,9 @@ pub struct Settings {
     pub separate_inactive: bool,
     pub rounded: bool,
     pub topmost: bool,
+    pub global_dropdown: bool,
+    pub mouse_reporting: bool,
+    pub right_paste: bool,
     pub copy_selection: bool,
     pub padding: u8,
     pub keys: Bindings,
@@ -100,6 +112,12 @@ pub struct Settings {
     pub face: usize,
     pub cursor: usize,
     pub spacing: usize,
+    pub current_line: bool,
+    pub syntax: bool,
+    pub separators: bool,
+    pub notify: bool,
+    pub blink: bool,
+    pub cursor_opacity: u8,
     pub color_prompt: bool,
     pub motion: bool,
     pub font: f32,
@@ -111,7 +129,90 @@ fn path() -> io::Result<PathBuf> {
     Ok(env::current_exe()?.with_file_name("velox.ini"))
 }
 
+// Write alongside the destination so replacement stays on the same volume.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let temp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PreferencesFile {
+    velox_version: u8,
+    settings: std::collections::BTreeMap<String, String>,
+}
+
 impl Settings {
+    // Keep machine-local paths, global key registration and session storage local.
+    fn portable(&self) -> PreferencesFile {
+        let settings = self
+            .serialize()
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(k, _)| !matches!(*k, "custom_font" | "restore_session" | "global_dropdown"))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        PreferencesFile {
+            velox_version: 1,
+            settings,
+        }
+    }
+
+    pub fn export(&self, path: &str) -> io::Result<()> {
+        write_atomic(
+            std::path::Path::new(path),
+            &serde_json::to_vec_pretty(&self.portable())?,
+        )
+    }
+
+    pub fn import(&self, path: &str) -> io::Result<Self> {
+        use io::Read;
+        const MAX: u64 = 128 * 1024;
+        let mut data = String::new();
+        fs::File::open(path)?
+            .take(MAX + 1)
+            .read_to_string(&mut data)?;
+        if data.len() > MAX as usize {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.parse_backup(&data)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    fn parse_backup(&self, data: &str) -> Option<Self> {
+        use std::fmt::Write;
+        let backup: PreferencesFile = serde_json::from_str(data).ok()?;
+        let mut ini = String::new();
+        for (k, v) in &backup.settings {
+            if k.contains(['=', '\r', '\n']) || v.chars().any(char::is_control) || v.len() > 128 {
+                return None;
+            }
+            writeln!(ini, "{k}={v}").ok()?;
+        }
+        let mut prefs = Self::parse(&ini);
+        // Reject unsupported keys and invalid values, including conflicting shortcuts.
+        if prefs.portable() != backup {
+            return None;
+        }
+        prefs.restore_session = self.restore_session;
+        prefs.global_dropdown = self.global_dropdown;
+        prefs.custom_font.clone_from(&self.custom_font);
+        if prefs.face == 2 && prefs.custom_font.is_empty() {
+            prefs.face = 0;
+        }
+        Some(prefs)
+    }
     pub fn hints_locale(&self) -> usize {
         self.hint_language
             .checked_sub(1)
@@ -124,6 +225,8 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut prefs = Self {
+            confirm_exit: true,
+            restore_session: false,
             blur: false,
             hints: false,
             hint_language: 0,
@@ -133,6 +236,9 @@ impl Settings {
             separate_inactive: false,
             rounded: true,
             topmost: false,
+            global_dropdown: false,
+            mouse_reporting: true,
+            right_paste: false,
             copy_selection: false,
             padding: 12,
             keys: Bindings::default(),
@@ -141,6 +247,12 @@ impl Settings {
             face: 0,
             cursor: 0,
             spacing: 3,
+            current_line: true,
+            syntax: true,
+            separators: true,
+            notify: false,
+            blink: false,
+            cursor_opacity: 100,
             color_prompt: true,
             motion: true,
             font: 16.0,
@@ -152,6 +264,8 @@ impl Settings {
         for line in text.lines() {
             if let Some((key, value)) = line.split_once('=') {
                 match key {
+                    "confirm_exit" => prefs.confirm_exit = value != "false",
+                    "restore_session" => prefs.restore_session = value == "true",
                     "blur" => prefs.blur = value == "true",
                     "hints" => prefs.hints = value == "true",
                     "english" => prefs.hint_language = if value == "true" { 2 } else { 0 },
@@ -168,12 +282,23 @@ impl Settings {
                     "separate_inactive" => prefs.separate_inactive = value == "true",
                     "rounded" => prefs.rounded = value != "false",
                     "topmost" => prefs.topmost = value == "true",
+                    "global_dropdown" => prefs.global_dropdown = value == "true",
+                    "mouse_reporting" => prefs.mouse_reporting = value != "false",
+                    "right_paste" => prefs.right_paste = value == "true",
                     "copy_selection" => prefs.copy_selection = value == "true",
                     "padding" => prefs.padding = value.parse::<u8>().unwrap_or(12).min(32),
                     "tabs" => prefs.tab_style = value.parse::<usize>().unwrap_or(0).min(2),
                     "face" => prefs.face = value.parse::<usize>().unwrap_or(0).min(2),
                     "cursor" => prefs.cursor = value.parse::<usize>().unwrap_or(0).min(2),
                     "spacing" => prefs.spacing = value.parse::<usize>().unwrap_or(3).min(10),
+                    "current_line" => prefs.current_line = value != "false",
+                    "syntax" => prefs.syntax = value != "false",
+                    "separators" => prefs.separators = value != "false",
+                    "notify" => prefs.notify = value == "true",
+                    "blink" => prefs.blink = value == "true",
+                    "cursor_opacity" => {
+                        prefs.cursor_opacity = value.parse::<u8>().unwrap_or(100).clamp(15, 100)
+                    }
                     "color_prompt" => prefs.color_prompt = value != "false",
                     "palette" => {
                         preset = value
@@ -231,6 +356,20 @@ impl Settings {
             "blur={}\nhints={}\nhint_language={}\ncustom_font={}\n",
             self.blur, self.hints, self.hint_language, self.custom_font
         );
+        result += &format!(
+            "current_line={}\nsyntax={}\nseparators={}\nnotify={}\nblink={}\ncursor_opacity={}\n",
+            self.current_line,
+            self.syntax,
+            self.separators,
+            self.notify,
+            self.blink,
+            self.cursor_opacity
+        );
+        result += &format!("mouse_reporting={}\n", self.mouse_reporting);
+        result += &format!("confirm_exit={}\n", self.confirm_exit);
+        result += &format!("right_paste={}\n", self.right_paste);
+        result += &format!("restore_session={}\n", self.restore_session);
+        result += &format!("global_dropdown={}\n", self.global_dropdown);
         for (scheme, palette) in self.colors.overrides.iter().enumerate() {
             for (i, c) in palette.iter().enumerate() {
                 if let Some(c) = c {
@@ -252,7 +391,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        fs::write(path()?, self.serialize())
+        write_atomic(&path()?, self.serialize().as_bytes())
     }
 
     pub fn background(&self, base: eframe::egui::Color32, focused: bool) -> eframe::egui::Color32 {
@@ -262,6 +401,29 @@ impl Settings {
             self.transparency
         };
         base.gamma_multiply((100 - percent) as f32 / 100.)
+    }
+}
+
+#[test]
+fn portable_settings_validate_and_keep_local_state() {
+    let source=Settings::parse("tabs=2\nsyntax=false\nblink=true\nfont=19\nkey.Quick=off\ncustom_font=D:\\private.ttf\nface=2\ncolor.0.22=#FEE030\n");
+    let data = serde_json::to_string(&source.portable()).unwrap();
+    assert!(!data.contains("private"));
+    let local = Settings::parse("restore_session=true");
+    let new = local.parse_backup(&data).unwrap();
+    assert!(new.restore_session && new.blink && !new.syntax);
+    assert_eq!(new.face, 0);
+    assert_eq!(new.font, 19.);
+    assert_eq!(new.colors, source.colors);
+    assert_eq!(new.keys.get(Action::Quick), None);
+    for invalid in [
+        data.replace("19", "99"),
+        data.replace("tabs", "bad"),
+        data.replace("off", "Ctrl+Tab"),
+        data.replace("off", "off\\nprofile=ABC"),
+        "{}".into(),
+    ] {
+        assert!(local.parse_backup(&invalid).is_none());
     }
 }
 
@@ -314,6 +476,24 @@ fn custom_settings_roundtrip() {
     assert_eq!(saved.keys.display(Action::New), "Ctrl+Shift+Y");
     assert_eq!(saved.keys.get(Action::Prev), None);
     assert_eq!(saved.tab_style, 2);
+}
+
+#[test]
+fn startup_mouse_and_close_options_roundtrip() {
+    let defaults = Settings::parse("");
+    assert!(
+        defaults.confirm_exit
+            && defaults.mouse_reporting
+            && !defaults.restore_session
+            && !defaults.right_paste
+    );
+    let s = Settings::parse(
+        "confirm_exit=false\nrestore_session=true\nmouse_reporting=false\nright_paste=true",
+    );
+    let saved = Settings::parse(&s.serialize());
+    assert!(
+        saved.restore_session && !saved.confirm_exit && !saved.mouse_reporting && saved.right_paste
+    );
 }
 
 #[test]

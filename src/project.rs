@@ -28,7 +28,7 @@ pub struct Project {
 }
 
 // Never follow a prompt into a network share, device or directory junction.
-fn local(path: &Path) -> bool {
+pub fn local(path: &Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let Some(s) = path.to_str() else { return false };
     let b = s.as_bytes();
@@ -320,26 +320,35 @@ impl Project {
         });
     }
 
-    pub fn suggest(&self, p: &Prompt, language: usize) -> Option<Hint> {
-        let (cwd, dir, _) = self.key.as_ref()?;
+    pub fn suggestions(&self, p: &Prompt, language: usize, limit: usize) -> Vec<Hint> {
+        let mut hints = Vec::new();
+        let Some((cwd, dir, _)) = self.key.as_ref() else {
+            return hints;
+        };
         if p.cwd.as_ref() != Some(cwd) {
-            return None;
+            return hints;
         }
         if let Some(start) = p
             .prefix
             .strip_prefix("git switch ")
             .or_else(|| p.prefix.strip_prefix("git checkout "))
         {
-            let name = self.data.branches.iter().find(|n| n.starts_with(start))?;
-            let suffix = name.strip_prefix(start)?;
-            return (!suffix.is_empty()).then(|| Hint {
-                suffix: suffix.into(),
-                description: crate::i18n::translate(language, "Local Git branch"),
-            });
+            return self
+                .data
+                .branches
+                .iter()
+                .filter_map(|name| name.strip_prefix(start))
+                .filter(|s| !s.is_empty())
+                .take(limit)
+                .map(|suffix| Hint {
+                    suffix: suffix.to_owned(),
+                    description: crate::i18n::translate(language, "Local Git branch"),
+                })
+                .collect();
         }
         if let Some(arg) = argument(p) {
             if dir.as_ref() != Some(&arg.dir) {
-                return None;
+                return hints;
             }
             let stem = arg.stem.to_lowercase();
             for (name, folder) in &self.data.entries {
@@ -359,28 +368,32 @@ impl Project {
                     suffix.push('"')
                 }
                 if suffix.is_empty() {
-                    return None;
+                    continue;
                 }
-                return Some(Hint {
+                hints.push(Hint {
                     suffix,
                     description: crate::i18n::translate(
                         language,
                         if *folder { "Directory" } else { "File" },
                     ),
                 });
-            }
-        }
-        for cmd in &self.data.commands {
-            if let Some(tail) = cmd.strip_prefix(&p.prefix) {
-                if !tail.is_empty() {
-                    return Some(Hint {
-                        suffix: tail.into(),
-                        description: crate::i18n::translate(language, "Project command"),
-                    });
+                if hints.len() >= limit {
+                    return hints;
                 }
             }
         }
-        None
+        for cmd in &self.data.commands {
+            if let Some(tail) = cmd.strip_prefix(&p.prefix).filter(|tail| !tail.is_empty()) {
+                hints.push(Hint {
+                    suffix: tail.into(),
+                    description: crate::i18n::translate(language, "Project command"),
+                });
+                if hints.len() >= limit {
+                    break;
+                }
+            }
+        }
+        hints
     }
 }
 
@@ -414,7 +427,7 @@ mod tests {
         let mut state = Project::default();
         let ctx = Context::default();
         let mut check = |cwd: &Path, line: &str, tail: &str| {
-            let mut parser = vt100::Parser::new(4, 240, 0);
+            let mut parser = crate::session::new_parser(4, 240, 0);
             parser.process(format!("PS {}> {}", cwd.display(), line).as_bytes());
             let prompt = crate::hints::prompt(parser.screen(), "PowerShell").unwrap();
             for _ in 0..200 {
@@ -426,7 +439,7 @@ mod tests {
             }
             assert_eq!(state.data.kind, Some("Rust"));
             assert_eq!(state.data.branch.as_deref(), Some("main"));
-            assert_eq!(state.suggest(&prompt, 1).unwrap().suffix, tail);
+            assert_eq!(state.suggestions(&prompt, 1, 1)[0].suffix, tail);
         };
         check(&root, "cd \"Ко", "д проекта\"");
         check(&root, "cat \"Код проекта\\при", "мер.rs\"");

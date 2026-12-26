@@ -3,11 +3,11 @@ use super::*;
 use crate::{
     palette,
     ui::{badge, box_at, label, mix, tool, Icon},
-    view::TerminalStyle,
+    view::{Interaction, TerminalStyle},
 };
 use egui::{CursorIcon, Id, Pos2, StrokeKind};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Layout {
     Stack,
     Columns,
@@ -49,11 +49,31 @@ impl Layout {
     }
 }
 
-enum PaneAction {
+pub(super) enum PaneAction {
+    Paste(usize),
+    Zoom(usize),
     Close(usize),
     Detach(usize),
     Focus(usize),
     View(Layout),
+}
+
+pub(super) fn pane_menu(hit: &egui::Response, index: usize) -> Option<PaneAction> {
+    let mut selected = None;
+    chrome::context_menu(hit, |ui| {
+        ui.set_min_width(180.);
+        for (title, action) in [
+            ("Toggle pane zoom", PaneAction::Zoom(index)),
+            ("Detach to a new tab", PaneAction::Detach(index)),
+            ("Close this pane", PaneAction::Close(index)),
+        ] {
+            if ui.button(crate::i18n::tr(title)).clicked() {
+                selected = Some(action);
+                ui.close_menu();
+            }
+        }
+    });
+    selected
 }
 
 fn pane_strip(
@@ -77,11 +97,15 @@ fn pane_strip(
             t.panel
         },
     );
-    let body = box_at(r.left(), r.top(), r.width() - 55., r.height());
+    let body = box_at(r.left(), r.top(), r.width() - 82., r.height());
     let hit = ui
         .interact(body, id, Sense::click_and_drag())
-        .on_hover_cursor(CursorIcon::Grab);
-    if hit.drag_started() {
+        .on_hover_cursor(CursorIcon::Grab)
+        .on_hover_text(crate::i18n::tr("Double click to zoom or restore"));
+    if let Some(action) = pane_menu(&hit, index) {
+        return Some(action);
+    }
+    if hit.drag_started_by(egui::PointerButton::Primary) {
         drag.source = Some(Source {
             tab: tab.id,
             member: Some(index),
@@ -98,6 +122,23 @@ fn pane_strip(
         12.5,
         if on { t.text } else { t.muted },
     );
+    if tool(
+        ui,
+        id.with("zoom"),
+        box_at(r.right() - 81., r.center().y - 12., 25., 24.),
+        if tab.zoomed {
+            Icon::Restore
+        } else {
+            Icon::Maximize
+        },
+        crate::i18n::tr("Toggle pane zoom"),
+        tab.zoomed,
+        t,
+    )
+    .clicked()
+    {
+        return Some(PaneAction::Zoom(index));
+    }
     if tool(
         ui,
         id.with("detach"),
@@ -124,6 +165,9 @@ fn pane_strip(
         || hit.middle_clicked()
     {
         return Some(PaneAction::Close(index));
+    }
+    if hit.double_clicked() {
+        return Some(PaneAction::Zoom(index));
     }
     if hit.clicked() {
         return Some(PaneAction::Focus(index));
@@ -192,13 +236,18 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
                         12.5,
                         color,
                     );
-                    if hit.drag_started() {
+                    if let Some(choice) = pane_menu(&hit, i) {
+                        action = Some(choice);
+                    }
+                    if hit.drag_started_by(egui::PointerButton::Primary) {
                         drag.source = Some(Source {
                             tab: tab.id,
                             member: Some(i),
                         });
                     }
-                    if hit.clicked() {
+                    if hit.double_clicked() {
+                        action = Some(PaneAction::Zoom(i));
+                    } else if hit.clicked() {
                         action = Some(PaneAction::Focus(i));
                     }
                     if hit.middle_clicked()
@@ -252,7 +301,13 @@ fn cells(ui: &Ui, tab: &mut Tab, rect: Rect, count: usize, t: Theme) -> Vec<Rect
         } else {
             (rect.top(), rect.height())
         };
-        let at = start + width * tab.ratio;
+        // Clamp the displayed split, not the saved ratio, on a temporary resize.
+        let min = if vertical {
+            (156. / width).clamp(0.12, 0.5)
+        } else {
+            (84. / width).clamp(0.12, 0.5)
+        };
+        let at = start + width * tab.ratio.clamp(min, 1. - min);
         let mut a = rect;
         let mut b = rect;
         let divider = if vertical {
@@ -265,23 +320,25 @@ fn cells(ui: &Ui, tab: &mut Tab, rect: Rect, count: usize, t: Theme) -> Vec<Rect
             box_at(rect.left(), at - 3., rect.width(), 6.)
         };
         let hit = ui
-            .interact(divider, ui.id().with(("divider", tab.id)), Sense::drag())
+            .interact(
+                divider,
+                ui.id().with(("divider", tab.id)),
+                Sense::click_and_drag(),
+            )
             .on_hover_cursor(if vertical {
                 CursorIcon::ResizeHorizontal
             } else {
                 CursorIcon::ResizeVertical
             });
-        let min = if vertical {
-            (156. / width).clamp(0.12, 0.5)
-        } else {
-            (84. / width).clamp(0.12, 0.5)
-        };
+        if hit.double_clicked() {
+            tab.ratio = 0.5;
+        }
         if hit.dragged() {
             if let Some(pos) = hit.interact_pointer_pos() {
-                tab.ratio = ((if vertical { pos.x } else { pos.y }) - start) / width;
+                let relative = (if vertical { pos.x } else { pos.y }) - start;
+                tab.ratio = (relative / width).clamp(min, 1. - min);
             }
         }
-        tab.ratio = tab.ratio.clamp(min, 1. - min);
         let p = ui.painter();
         p.rect_filled(divider, 0., t.panel);
         let grip = if vertical {
@@ -334,36 +391,44 @@ impl Velox {
             )
         });
         let style = TerminalStyle {
+            search: (self.panel == Some(Panel::Find)).then_some(&self.search),
             font: &font,
             step,
             colors,
-            cursor: self.settings.cursor,
-            color_prompt: self.settings.color_prompt,
-            copy_selection: self.settings.copy_selection,
-            padding: self.settings.padding,
+            settings: &self.settings,
             hints: self.settings.hints && self.panel.is_none(),
             language: self.settings.hints_locale(),
         };
-        if tab.group()
-            && (self.settings.tab_style == 0
-                || tab.mode == Layout::Stack
-                || tab.panes.len() > tab.mode.capacity(rect))
-        {
+        let zoomed = tab.zoomed || self.focus_mode;
+        let member_row = tab.group()
+            && !zoomed
+            && self.settings.tab_style == 0
+            && (tab.mode == Layout::Stack || tab.panes.len() > tab.mode.capacity(rect));
+        if member_row {
             let bar = box_at(rect.left(), rect.top(), rect.width(), 36.);
             action = member_bar(ui, tab, bar, &mut self.drag, t);
             rect.min.y += 36.;
         }
-        let capacity = tab.mode.capacity(rect);
+        let capacity = if zoomed { 1 } else { tab.mode.capacity(rect) };
         let start = tab.focus / capacity * capacity;
         let count = (tab.panes.len() - start).min(capacity);
-        if count == 1 {
+        if count == 1 && !zoomed && tab.mode != Layout::Grid {
             tab.columns = 1;
         }
         let tint = tab.tint(t);
+        let dropping = self.panel.is_none()
+            && ui.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
+        let pointer = dropping
+            .then(|| crate::paths::drop_position(ui.ctx()))
+            .flatten();
         for (i, area) in cells(ui, tab, rect, count, t).into_iter().enumerate() {
             let index = start + i;
             let mut work = area;
-            if tab.group() && (tab.mode != Layout::Stack || self.settings.tab_style != 0) {
+            if tab.group()
+                && !self.focus_mode
+                && !member_row
+                && (tab.zoomed || tab.mode != Layout::Stack)
+            {
                 let bar = box_at(work.left() + 3., work.top() + 3., work.width() - 6., 28.);
                 if let Some(a) = pane_strip(ui, tab, index, bar, &mut self.drag, t) {
                     action = Some(a);
@@ -377,6 +442,11 @@ impl Velox {
                     index == tab.focus,
                     0.13,
                 );
+                ui.painter().hline(
+                    (area.left() + 8.)..=(area.right() - 8.),
+                    area.top() + 1.,
+                    Stroke::new(2_f32, tint.gamma_multiply(f)),
+                );
                 ui.painter().rect_stroke(
                     area.shrink(1.),
                     6.,
@@ -384,19 +454,81 @@ impl Velox {
                     StrokeKind::Inside,
                 );
             }
-            if tab.panes[index].draw(ui, index, work, tab.focus == index, t, &style) {
-                action = Some(PaneAction::Focus(index));
+            match tab.panes[index].draw(ui, index, work, tab.focus == index, t, &style) {
+                Interaction::Focus => action = Some(PaneAction::Focus(index)),
+                Interaction::Paste if self.settings.right_paste && self.panel.is_none() => {
+                    action = Some(PaneAction::Paste(index))
+                }
+                _ => {}
+            }
+            if dropping && pointer.map_or(index == tab.focus, |p| area.contains(p)) {
+                let files = ui.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+                if files.is_empty() {
+                    let p = ui.painter_at(area);
+                    p.rect_filled(area.shrink(3.), 8., t.accent.gamma_multiply(0.10));
+                    p.rect_stroke(
+                        area.shrink(3.),
+                        8.,
+                        Stroke::new(1.5_f32, t.accent),
+                        StrokeKind::Inside,
+                    );
+                    let badge = Rect::from_center_size(area.center(), vec2(188., 38.));
+                    p.rect_filled(badge, 9., t.active);
+                    label(
+                        &p,
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        crate::i18n::tr("Insert paths"),
+                        14.,
+                        t.accent,
+                    );
+                } else {
+                    let pane = &mut tab.panes[index];
+                    match crate::paths::arguments(pane.session.profile.name, &files) {
+                        Ok(data) => {
+                            let bracketed = pane
+                                .session
+                                .parser
+                                .lock()
+                                .unwrap()
+                                .screen()
+                                .bracketed_paste();
+                            pane.send(input::paste(&data, bracketed));
+                            action = Some(PaneAction::Focus(index));
+                            self.error = None;
+                        }
+                        Err(e) => self.error = Some(e.into()),
+                    }
+                }
             }
         }
+        if let Some(action) = action {
+            self.pane_action(ui.ctx(), self.current, action);
+        }
+    }
+
+    pub(super) fn pane_action(&mut self, ctx: &Context, index: usize, action: PaneAction) {
+        // Closing a background group's member must not redirect keyboard input.
+        if !matches!(action, PaneAction::Close(_)) {
+            self.select(index);
+        }
+        let tab = &mut self.tabs[index];
         match action {
-            Some(PaneAction::View(mode)) => tab.change_layout(mode),
-            Some(PaneAction::Close(i)) => self.close_member(ui.ctx(), i),
-            Some(PaneAction::Detach(i)) => self.detach(i),
-            Some(PaneAction::Focus(i)) => {
+            PaneAction::Paste(i) => {
                 tab.focus = i;
-                self.panel = None;
+                self.perform(ctx, Action::Paste, None);
             }
-            None => {}
+            PaneAction::Zoom(i) => {
+                tab.focus = i;
+                tab.zoomed = !tab.zoomed;
+            }
+            PaneAction::View(mode) => tab.change_layout(mode),
+            PaneAction::Detach(i) => self.detach(i),
+            PaneAction::Focus(i) => tab.focus = i,
+            PaneAction::Close(i) => {
+                self.spaces.remember(tab, Some(i));
+                tab.remove(i);
+            }
         }
     }
 }
@@ -425,18 +557,21 @@ impl Tab {
         ][self.id as usize % 5]
     }
     fn remove(&mut self, idx: usize) -> Pane {
+        self.zoomed = false;
         let pane = self.panes.remove(idx);
         if self.focus > idx || self.focus >= self.panes.len() {
             self.focus = self.focus.saturating_sub(1);
         }
         if !self.group() {
             self.title.clear();
+            self.collapsed = false;
             self.mode = Layout::Stack;
             self.ratio = 0.5;
         }
         pane
     }
     pub(super) fn change_layout(&mut self, mode: Layout) {
+        self.zoomed = false;
         self.mode = mode;
         self.ratio = 0.5;
     }
@@ -463,6 +598,20 @@ pub(super) struct Drag {
 }
 
 impl Velox {
+    pub(super) fn sort_pins(&mut self) {
+        if let Some(id) = self.tabs.get(self.current).map(|t| t.id) {
+            self.tabs.sort_by_key(|t| !t.pinned);
+            self.current = self.tabs.iter().position(|t| t.id == id).unwrap();
+        }
+    }
+
+    pub(super) fn pin_tab(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.pinned = !tab.pinned;
+            self.sort_pins();
+        }
+    }
+
     pub(super) fn select(&mut self, idx: usize) {
         if idx >= self.tabs.len() {
             return;
@@ -486,14 +635,12 @@ impl Velox {
 
     fn extract(&mut self, source: Source) -> Tab {
         let idx = self.tabs.iter().position(|t| t.id == source.tab).unwrap();
-        let mut tab = if let Some(member) = source.member.filter(|_| self.tabs[idx].group()) {
+        if let Some(member) = source.member.filter(|_| self.tabs[idx].group()) {
             self.next_id += 1;
             Tab::single(self.next_id, self.tabs[idx].remove(member))
         } else {
             self.tabs.remove(idx)
-        };
-        tab.ratio = 0.5;
-        tab
+        }
     }
 
     pub(super) fn detach(&mut self, idx: usize) {
@@ -507,6 +654,7 @@ impl Velox {
         let new = self.extract(src);
         self.tabs.insert(self.current + 1, new);
         self.select(self.current + 1);
+        self.sort_pins();
     }
     pub(super) fn ungroup(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.current) else {
@@ -526,10 +674,11 @@ impl Velox {
                 .insert(self.current + 1 + i, Tab::single(self.next_id, pane));
         }
         self.select(self.current + focus);
+        self.sort_pins();
     }
     pub(super) fn close_member(&mut self, ctx: &Context, idx: usize) {
         if self.tabs[self.current].group() {
-            self.tabs[self.current].remove(idx);
+            self.pane_action(ctx, self.current, PaneAction::Close(idx));
             self.panel = None;
         } else {
             self.close(ctx, self.current, true);
@@ -585,13 +734,29 @@ impl Velox {
                 if !self.tabs.iter().any(|t| t.id == dest) {
                     return;
                 }
-                if dest == src.tab && (src.member.is_none() || !self.tabs[si].group()) {
+                if dest == src.tab {
+                    let Some(member) = src.member.filter(|_| self.tabs[si].group()) else {
+                        return;
+                    };
+                    self.select(si);
+                    let tab = &mut self.tabs[si];
+                    // A reorder never dissolves the group, even when it has just two panes.
+                    let moved = tab.panes.remove(member);
+                    tab.focus = if front { 0 } else { tab.panes.len() };
+                    tab.panes.insert(tab.focus, moved);
+                    if tab.mode != mode {
+                        tab.change_layout(mode);
+                    }
+                    tab.zoomed = false;
+                    tab.collapsed = false;
                     return;
                 }
                 let mut incoming = self.extract(src);
                 self.current = self.tabs.iter().position(|t| t.id == dest).unwrap();
                 let tab = &mut self.tabs[self.current];
                 tab.change_layout(mode);
+                tab.pinned |= incoming.pinned;
+                tab.collapsed = false;
                 tab.focus = incoming.focus + if front { 0 } else { tab.panes.len() };
                 if front {
                     incoming.panes.append(&mut tab.panes);
@@ -621,6 +786,7 @@ impl Velox {
                 }
             }
         }
+        self.sort_pins();
     }
 
     fn target(&self, src: Source, pos: Pos2, content: Rect) -> Option<(DropTarget, Rect, String)> {
@@ -684,7 +850,8 @@ impl Velox {
         let x = (pos.x - content.left()) / content.width();
         let y = (pos.y - content.top()) / content.height();
         let dest = if src.member.is_some() {
-            Some(src.tab)
+            // A member dragged from a background group belongs in the visible workspace.
+            self.tabs.get(self.current).map(|tab| tab.id)
         } else {
             self.beside(src.tab)
         };
@@ -802,5 +969,152 @@ impl Velox {
             painter.rect_filled(bubble, 9., t.accent);
             painter.galley(bubble.center() - g.size() / 2., g, t.base);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn split(ctx: &Context) -> Velox {
+        let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
+        let cmd = app.default_profile();
+        app.profiles[cmd].args = &["/d"];
+        app.open(ctx, cmd, None);
+        app.split(ctx, false);
+        app.tabs[0].title = "Build".into();
+        app.tabs[0].ratio = 0.36;
+        app
+    }
+
+    #[test]
+    fn moving_tabs_and_panes_preserves_group_geometry_and_identity() {
+        let ctx = Context::default();
+        let mut app = split(&ctx);
+        let id = app.tabs[0].id;
+        let original = app.tabs[0].panes[1].session.parser.clone();
+        let mut src = Source {
+            tab: id,
+            member: Some(1),
+        };
+        app.place(&ctx, src, DropTarget::Join(id, Layout::Columns, true));
+        assert_eq!(app.tabs[0].title, "Build");
+        assert_eq!(app.tabs[0].focus, 0);
+        assert!(std::sync::Arc::ptr_eq(
+            &original,
+            &app.tabs[0].pane().session.parser
+        ));
+        app.open(&ctx, app.default_profile(), None);
+        src.member = None;
+        app.place(&ctx, src, DropTarget::Insert(2));
+        assert_eq!(app.tabs[1].ratio, 0.36);
+        app.pin_tab(1);
+        app.place(&ctx, src, DropTarget::Insert(2));
+        assert_eq!(app.tabs[0].id, id);
+        assert!(app.tabs[0].pinned);
+        assert_eq!(app.current, 0);
+
+        app.tabs[0].change_layout(Layout::Grid);
+        app.tabs[0].columns = 2;
+        app.focus_mode = true;
+        let _ = ctx.run(Default::default(), |ctx| app.render(ctx));
+        assert_eq!(app.tabs[0].columns, 2);
+    }
+
+    #[test]
+    fn dragging_a_background_group_member_targets_the_visible_workspace() {
+        let ctx = Context::default();
+        let mut app = split(&ctx);
+        app.settings.tab_style = 2;
+        let src = Source {
+            tab: app.tabs[0].id,
+            member: Some(0),
+        };
+        app.open(&ctx, app.default_profile(), None);
+        let dest = app.tabs[1].id;
+        let area = box_at(210., 48., 800., 600.);
+        let (target, _, _) = app.target(src, area.left_center(), area).unwrap();
+        assert_eq!(target, DropTarget::Join(dest, Layout::Columns, true));
+        app.place(&ctx, src, target);
+        assert_eq!(app.tabs[0].panes.len(), 1);
+        assert_eq!(app.tabs[1].panes.len(), 2);
+        assert_eq!(app.current, 1);
+    }
+
+    fn click(ctx: &Context, app: &mut Velox, size: egui::Vec2, pos: Pos2) {
+        let frame = |app: &mut Velox, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+        };
+        frame(app, vec![]);
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        frame(app, vec![]);
+    }
+
+    #[test]
+    fn sidebar_collapse_focus_and_close_keep_other_groups_running() {
+        let ctx = Context::default();
+        let mut app = split(&ctx);
+        app.settings.tab_style = 2;
+        app.tabs[0].change_layout(Layout::Stack);
+        app.open(&ctx, app.default_profile(), None);
+        app.split(&ctx, false);
+        let active = app.tabs[1].pane().session.parser.clone();
+        let size = vec2(900., 620.);
+        click(&ctx, &mut app, size, pos2(15., 101.));
+        assert!(app.tabs[0].collapsed);
+        assert_eq!(app.current, 1);
+        click(&ctx, &mut app, size, pos2(15., 101.));
+        assert!(!app.tabs[0].collapsed);
+        click(&ctx, &mut app, size, pos2(72., 136.));
+        assert_eq!((app.current, app.tabs[0].focus), (0, 0));
+        click(&ctx, &mut app, size, pos2(72., 270.));
+        assert_eq!((app.current, app.tabs[1].focus), (1, 1));
+        click(&ctx, &mut app, size, pos2(178., 136.));
+        assert_eq!(app.tabs[0].panes.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(
+            &active,
+            &app.tabs[app.current].pane().session.parser
+        ));
+    }
+
+    #[test]
+    fn compact_picker_and_narrow_settings_keep_navigation_available() {
+        let ctx = Context::default();
+        let mut app = split(&ctx);
+        app.settings.tab_style = 1;
+        app.tabs[0].change_layout(Layout::Stack);
+        let size = vec2(540., 320.);
+        click(&ctx, &mut app, size, pos2(28., 24.));
+        assert!(ctx.memory(|m| m.any_popup_open()));
+        click(&ctx, &mut app, size, pos2(73., 59.));
+        assert_eq!(app.tabs[0].focus, 0);
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+
+        app.settings.tab_style = 2;
+        app.toggle(Panel::Settings);
+        click(&ctx, &mut app, size, pos2(48., 24.));
+        assert!(app.panel.is_none() && app.settings_open);
+        click(&ctx, &mut app, size, pos2(26., 24.));
+        assert!(app.panel == Some(Panel::Settings));
+        click(&ctx, &mut app, size, pos2(312., 24.));
+        assert!(app.panel == Some(Panel::Commands));
     }
 }
