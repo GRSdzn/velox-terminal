@@ -1,0 +1,33 @@
+name: Report a bug
+description: Help reproduce a problem in Velox Terminal on Windows.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English, Russian and Spanish are welcome. This issue is public.
+        Remove credentials, private paths and sensitive output from examples and screenshots.
+  - type: input
+    id: environment
+    attributes:
+      label: Velox version, Windows version and shell
+      description: Find the Velox version in Settings → Updates or in the downloaded filename.
+      placeholder: Velox 0.3.3 portable, Windows 11 24H2, PowerShell 7
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the relevant commands, keys or clicks. For display issues, mention the display scale and window size.
+      placeholder: |
+        1. Open two tabs.
+        2. Maximize the window.
+        3. Click the top edge above the first tab.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      placeholder: The second tab stayed active. I expected Velox to switch to the first tab.
+    validations:
+      required: true

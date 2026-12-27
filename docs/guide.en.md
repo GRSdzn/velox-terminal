@@ -1,0 +1,91 @@
+# Velox Terminal user guide
+
+[Overview](../README.md) · [Русский](guide.ru.md) · [Español](guide.es.md) · [Downloads](https://github.com/GRSdzn/velox-terminal/releases/latest)
+
+## Get started
+
+Choose the **installer** for a Start menu shortcut and optional **Open with Velox** integration in File Explorer. Choose the **portable ZIP** to run `velox.exe` directly from a writable folder. Both builds run on Windows x64 with ConPTY and OpenGL. Rust is only required for development.
+
+The installer lets you choose English, Russian or Spanish and the installation directory. Change the UI language later under **Settings → Appearance**. The language of your shell and its output is controlled by the shell itself.
+
+Start Velox in a particular folder from PowerShell with this command.
+
+```powershell
+.\velox.exe --directory "D:\My projects"
+```
+
+## Keyboard shortcuts
+
+| What you want to do | Default shortcut |
+| --- | --- |
+| Open a tab | `Ctrl+Shift+T` |
+| Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Find any action | `Ctrl+Shift+K` |
+| Save or reopen a workspace | `Ctrl+Shift+S` |
+| Reopen a closed pane or tab in a fresh shell | `Ctrl+Shift+R` |
+| Zoom the active pane or restore the split | `Ctrl+Shift+Enter` |
+| Jump to one of the first nine tabs | `Ctrl+1` through `Ctrl+9` |
+| Search output, with optional case sensitivity and regex | `Ctrl+Shift+F` |
+| Open PowerShell, CMD, Git Bash or WSL when installed | `Ctrl+Shift+P` |
+| Add a pane on the right or below | `Ctrl+Shift+D` / `Alt+Shift+D` |
+| Change the group layout | `Ctrl+Shift+G` |
+| Move between panes | `Alt+Arrow` |
+| Detach or close a pane | `Ctrl+Shift+U` / `Ctrl+Shift+W` |
+| Toggle local suggestions | `Ctrl+Alt+H` |
+| List and filter completions when suggestions are enabled | `Ctrl+Space` |
+| Open the settings tab | `Ctrl+,` |
+| Change theme, font size and transparency over the live terminal | `Ctrl+Shift+,` |
+| Pin or unpin the current tab | `Ctrl+Alt+P` |
+| Focus on one pane and hide the window controls | `Ctrl+Shift+F11` |
+| Toggle the drop-down terminal | `Ctrl+Alt+Space` |
+| Copy the last command's output | `Ctrl+Alt+C` |
+
+## Arrange tabs and panes
+
+Drag a tab to the left, right, top or bottom edge of the terminal. The highlighted area shows where the pane will land. To split off a pane, drag its header into empty space in the tab bar. Drop one tab on another to create a stack.
+
+![Detach a pane and drag its tab back to the right edge](split-panes.gif)
+
+Right-click a tab for pinning and layout actions. A pin keeps the tab at the front and protects it against accidental closure. In compact mode, click the group count to pick a pane. With tabs on the left, use the chevron to collapse a group. **Esc** returns from focus mode.
+
+The drop-down shortcut works inside Velox by default. In **Settings → Window**, enable the global shortcut to bring the running terminal above other apps. Press it again while Velox is active to restore the previous window placement.
+
+Double-click a pane header to zoom it or a divider to balance a split. Drop files or folders in a pane to insert quoted paths. **Ctrl+click** opens an HTTP or HTTPS link and **Ctrl+right-click** copies it. In mouse-aware console applications, hold **Shift** to select text. In search, use **Enter** for older matches and **Shift+Enter** for newer ones.
+
+## Follow a command
+
+The time in the status bar doubles as a button to copy the last result. Velox recognizes ordinary PowerShell and CMD prompts and common Bash prompts ending in `$ `. It shows an exit code only if a shell reports one via OSC 133 or 633. Custom prompts, wrapped input, resizing the terminal and lines evicted from scrollback can make output unavailable. The optional alert for tasks lasting at least ten seconds takes you back to the pane that finished.
+
+## Check for updates
+
+Open [Settings → Updates](updates.png) and select **Check for updates**. Velox contacts GitHub only when you press the button. A small dot marks the section if a newer stable release is available. You can compare release notes before choosing the installer or portable ZIP. Your browser handles the download.
+
+Save your work and close Velox before installing over the existing installation. For a portable copy, replace `velox.exe` in the extracted folder and keep your local settings, language and workspace files.
+
+## Return to a project
+
+Open the folder button or press **Ctrl+Shift+S**. Name the layout and save it. A workspace remembers up to 32 shell profiles and local folders, group names, pane titles, split ratios and focus. Reopening it adds tabs to the current window. Velox starts fresh shells and never replays commands. **Restore session on launch** is optional. Opening a folder from Explorer always starts in that folder and leaves the saved session alone.
+
+Workspaces live in `velox.workspaces.json` beside the executable. Session restore uses `velox.session.json` in the same folder. Both files can contain private paths. Standard PowerShell and CMD prompts let Velox follow directory changes. With other shells or custom prompts, expect the last recognized Windows directory, usually the launch folder.
+
+## Work in context
+
+Suggestions are off by default. Press **Ctrl+Alt+H** to turn them on. Type `git st` and press **Right** to complete `git status`. Press **Enter** to run it. When enabled, Velox reads the visible prompt and checks local project markers, paths and Git refs in the background. The completion engine keeps no command history and makes no network requests.
+
+With suggestions enabled, standard PowerShell and CMD prompts support project and branch detection. Git Bash and WSL support the built-in command dictionary. Custom prompts and wrapped commands may prevent suggestions. Press **Ctrl+Space** to [browse completions](completions.png). Filter the list, move with the arrow keys and press **Enter** to insert the selected text.
+
+| [Four-pane grid](grid.png) | [Appearance and language](appearance.png) |
+| --- | --- |
+| ![Four panes](grid.png) | ![Appearance settings](appearance.png) |
+
+## Make it yours
+
+Press **Ctrl+,** to open a settings tab. Switch to a shell with **Ctrl+Tab** and come back without losing your settings search. Use **Appearance** to export or import a JSON file with preferences, colors and shortcuts. The UI language, custom font path, global shortcut activation and session restoration stay local. Importing requires confirmation.
+
+In **Colors**, select **Terminal background** for the shell or **Velox background** for tabs, menus and settings. Click the color square to open the picker, paste a hex value such as `#201A31`, or use the RGB sliders. **Reset** affects only the selected color. Interface colors stay with their theme. Switching or resetting a terminal palette leaves them in place.
+
+![Terminal and Velox backgrounds with separate accents and a hex color editor](colors-en.png)
+
+The **Terminal accent** colors links and highlights. The **Interface accent** colors controls and selected items. The [quick appearance menu](quick.png) leaves the terminal visible. In **Colors**, edit the colors of commands, options, arguments and operators independently. The renderer preserves explicit shell colors. In **Terminal**, toggle the current line highlight, command separators and syntax highlighting. In **Font and cursor**, adjust cursor opacity and blinking. Disabling smooth transitions also stops the blink.
+
+Import [Aurora](../themes/aurora.json) in **Settings → Colors**, choose a monospaced TTF or OTF font, or remap shortcuts. Adjust background transparency with **Ctrl+Shift+Wheel**. Blur depends on Windows composition settings. Preferences are stored in `velox.ini` and `velox.lang` beside the executable.

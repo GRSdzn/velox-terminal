@@ -1,3 +1,29 @@
+# Velox Terminal v0.3.3
+
+## Independent colors for Velox and the terminal
+
+- Open **Settings → Colors** to set the terminal and Velox backgrounds side by side. Pick a color, enter a hex value or adjust the RGB sliders. Reset just the selected color.
+- Choose a separate accent for each. The terminal palette controls links and line highlights. The Velox theme controls tabs, menus and settings, with text and icons that adapt to light or dark backgrounds.
+- Changing the interface theme keeps your terminal palette. Switching, importing or resetting a terminal palette leaves the interface alone. Exported preferences include both sets of colors.
+
+## Also included since v0.3.1
+
+- Interactive console apps start with the correct pane dimensions. This fixes a missing first character near the bottom of the window.
+- Settings keep their layout during fast navigation. Clicking a control no longer drags the page along with the mouse.
+- In maximized and full-screen windows you can click or drag tabs at the very top of the screen. A click above the close button selects the tab.
+
+---
+
+# Velox Terminal v0.3.2
+
+## Input, settings and tabs
+
+- Fixed a missing first character in interactive console apps. New tabs, splits and restored workspaces now start with the correct number of rows and columns.
+- Settings sections open at their final width on the first frame. Switching an option keeps every label visible.
+- In maximized and full-screen windows, click or drag a tab from the top edge of the screen. Clicking above the close button selects the tab.
+
+---
+
 # Velox Terminal v0.3.1
 
 ## Manual updates

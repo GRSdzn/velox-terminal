@@ -1,0 +1,22 @@
+name: Suggest a feature
+description: Describe a workflow that Velox Terminal could make easier.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English, Russian and Spanish are welcome. This issue is public.
+        Please remove personal details and credentials from examples and screenshots.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and where the current workflow gets in your way.
+      placeholder: I keep several projects open and often lose track of which pane is running a build.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Velox help?
+      description: Share a possible interaction, a shortcut or a workaround you use today.

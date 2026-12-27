@@ -11,7 +11,7 @@ RequestExecutionLevel user
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VeloxTerminal"
 !define VERB "VeloxTerminal.OpenHere"
 !ifndef VERSION
-!define VERSION "0.3.1"
+!define VERSION "0.3.3"
 !endif
 !ifndef OUTPUT_DIR
 !define OUTPUT_DIR "..\dist"

@@ -1,6 +1,6 @@
 # Velox Terminal
 
-[English](../README.md) · [Русский](guide.ru.md) · [Descargas](https://github.com/GRSdzn/velox-terminal/releases/latest)
+[English](guide.en.md) · [Русский](guide.ru.md) · [Descargas](https://github.com/GRSdzn/velox-terminal/releases/latest)
 
 ## Instalación
 
@@ -19,6 +19,8 @@ Guarda tu trabajo y cierra Velox. Instala la actualización en la carpeta existe
 ## Pestañas y paneles
 
 Arrastra una pestaña al borde de la ventana para dividirla o suéltala sobre otra pestaña para crear un grupo. Pulsa **Ctrl+Mayús+G** para elegir columnas, filas, pila o cuadrícula. La cruz del panel cierra una sesión. La cruz del grupo pide confirmación antes de cerrar todas sus sesiones.
+
+![Cómo separar un panel y volver a colocar su pestaña a la derecha](split-panes.gif)
 
 | Acción | Atajo |
 | --- | --- |
@@ -65,3 +67,11 @@ Activa las sugerencias con **Ctrl+Alt+H**. Escribe `git st` y pulsa **→** para
 Cambia el idioma en **Ajustes → Apariencia**. En **Terminal** puedes elegir el idioma de las sugerencias. Pulsa **Ctrl+Espacio** para filtrarlas y **Enter** para insertar una opción sin ejecutarla. En **Ventana** se ajusta la transparencia. En **Colores** puedes importar [Aurora](../themes/aurora.json). En **Atajos** puedes reasignar teclas.
 
 El desenfoque depende de la configuración de Windows.
+
+## Colores del terminal y de Velox
+
+Pulsa **Ctrl+,** y abre **Colores**. **Fondo del terminal** cambia el área de los comandos y su salida. **Fondo de Velox** cambia las pestañas, los menús y los ajustes. Selecciona una muestra y usa el selector de color, pega un valor hexadecimal como `#201A31` o ajusta los controles RGB. **Restaurar** solo afecta a la muestra seleccionada.
+
+**Acento del terminal** resalta los enlaces y las líneas. **Acento de interfaz** resalta los controles y los elementos seleccionados. Cada tema de Velox conserva sus colores al cambiar, importar o restablecer la paleta del terminal.
+
+<img src="colors-es.png" width="520" alt="Interfaz clara de Velox con una paleta oscura para el terminal">
