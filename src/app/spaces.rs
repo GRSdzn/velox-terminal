@@ -90,13 +90,18 @@ impl Snapshot {
         Ok(())
     }
 
-    fn launch(&self, ctx: &Context, profiles: &[Profile]) -> anyhow::Result<Vec<Tab>> {
+    fn launch(
+        &self,
+        ctx: &Context,
+        profiles: &[Profile],
+        viewport: &geometry::Viewport,
+    ) -> anyhow::Result<Vec<Tab>> {
         self.validate()?;
         let mut tabs = Vec::new();
         // Keep the new sessions separate until the entire layout is ready.
         for group in &self.groups {
             let mut panes = Vec::new();
-            for shell in &group.panes {
+            for (index, shell) in group.panes.iter().enumerate() {
                 let profile = profiles
                     .iter()
                     .find(|p| p.name == shell.profile)
@@ -111,8 +116,9 @@ impl Snapshot {
                         dir.display()
                     );
                 }
+                let size = viewport.size(group.layout, group.panes.len(), index, group.ratio);
                 let session =
-                    Session::open_in(profile.clone(), ctx, (30, 110), shell.directory.clone())?;
+                    Session::open_in(profile.clone(), ctx, size, shell.directory.clone())?;
                 let mut pane = Pane::new(session);
                 pane.title = shell.title.clone();
                 panes.push(pane);
@@ -174,7 +180,8 @@ pub(super) struct Spaces {
     pub(super) saved: Library,
     pub(super) name: String,
     pub(super) deleting: Option<String>,
-    pub(super) folder_launch: bool,
+    startup_pending: bool,
+    folder_launch: bool,
     closed: VecDeque<Snapshot>,
     pending: Option<Pending>,
     // Don't overwrite a saved session if its contents could not be restored.
@@ -182,8 +189,13 @@ pub(super) struct Spaces {
 }
 
 impl Spaces {
+    pub(super) fn defer_start(&mut self, folder_launch: bool) {
+        self.folder_launch = folder_launch;
+        self.startup_pending = true;
+    }
+
     pub(super) fn loading(&self) -> bool {
-        self.pending.is_some()
+        self.startup_pending || self.pending.is_some()
     }
 
     pub(super) fn refresh(&mut self) -> io::Result<()> {
@@ -261,9 +273,8 @@ impl Velox {
         write(SESSION, &snapshot)
     }
 
-    pub(super) fn start(&mut self, ctx: &Context, folder_launch: bool) {
-        self.spaces.folder_launch = folder_launch;
-        if !folder_launch && self.settings.restore_session {
+    fn start(&mut self, ctx: &Context) {
+        if !self.spaces.folder_launch && self.settings.restore_session {
             match read::<Option<Snapshot>>(SESSION) {
                 Ok(Some(Some(snapshot))) => {
                     self.launch_workspace(ctx, snapshot, false);
@@ -311,10 +322,11 @@ impl Velox {
         }
         let (sender, receiver) = mpsc::channel();
         let profiles = self.profiles.clone();
+        let viewport = self.launch_viewport(ctx);
         let workspace = snapshot.clone();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(workspace.launch(&repaint, &profiles));
+            let _ = sender.send(workspace.launch(&repaint, &profiles, &viewport));
             repaint.request_repaint();
         });
         self.spaces.pending = Some(Pending {
@@ -327,6 +339,9 @@ impl Velox {
     }
 
     pub(super) fn poll_workspace(&mut self, ctx: &Context) {
+        if std::mem::take(&mut self.spaces.startup_pending) {
+            self.start(ctx);
+        }
         let Some(pending) = &self.spaces.pending else {
             return;
         };
@@ -374,7 +389,7 @@ impl Velox {
 #[cfg(windows)]
 #[test]
 fn restores_layout_without_serializing_terminal_text() {
-    let ctx = Context::default();
+    let ctx = test_context();
     let mut app = Velox::empty(Settings::parse("profile=CMD"));
     let cmd = app.default_profile();
     app.profiles[cmd].args = &["/d"];
@@ -394,14 +409,21 @@ fn restores_layout_without_serializing_terminal_text() {
     let snap = Snapshot::capture(&app);
     let json = serde_json::to_string(&snap).unwrap();
     assert!(!json.contains("temporary-output"));
-    let restored = snap.launch(&ctx, &app.profiles).unwrap();
+    let viewport = app.launch_viewport(&ctx);
+    let restored = snap.launch(&ctx, &app.profiles, &viewport).unwrap();
     assert_eq!(snap.active, 1);
     assert_eq!(restored.len(), 2);
     assert_eq!(Group::capture(&restored[0]), snap.groups[0]);
-    assert!(snap.launch(&ctx, &[]).is_err());
+    for (index, pane) in restored[0].panes.iter().enumerate() {
+        assert_eq!(
+            pane.session.size,
+            viewport.size(Layout::Rows, 2, index, 0.61)
+        );
+    }
+    assert!(snap.launch(&ctx, &[], &viewport).is_err());
     let mut invalid = snap;
     invalid.groups[0].panes[0].directory = Some(r"\\host\share".into());
-    assert!(invalid.launch(&ctx, &app.profiles).is_err());
+    assert!(invalid.launch(&ctx, &app.profiles, &viewport).is_err());
 }
 
 #[test]

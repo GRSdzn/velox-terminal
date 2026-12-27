@@ -22,31 +22,6 @@ impl Layout {
         (Self::Rows, "Rows", Icon::SplitDown),
         (Self::Grid, "Grid", Icon::Grid),
     ];
-
-    fn capacity(self, rect: Rect) -> usize {
-        let cols = ((rect.width() / 175.) as usize).clamp(1, 4);
-        let rows = ((rect.height() / 96.) as usize).clamp(1, 4);
-        match self {
-            Self::Stack => 1,
-            Self::Columns => cols.max(2),
-            Self::Rows => rows.max(2),
-            Self::Grid => cols.max(2) * rows.max(2),
-        }
-    }
-
-    fn columns(self, n: usize, rect: Rect) -> usize {
-        match self {
-            Self::Stack | Self::Rows => 1,
-            Self::Columns => n,
-            Self::Grid => {
-                let max_cols = ((rect.width() / 175.) as usize).clamp(2, 4);
-                let max_rows = ((rect.height() / 96.) as usize).clamp(2, 4);
-                ((n as f32).sqrt().ceil() as usize)
-                    .max(n.div_ceil(max_rows))
-                    .min(max_cols)
-            }
-        }
-    }
 }
 
 pub(super) enum PaneAction {
@@ -286,88 +261,38 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
     action
 }
 
-fn cells(ui: &Ui, tab: &mut Tab, rect: Rect, count: usize, t: Theme) -> Vec<Rect> {
-    if count == 1 {
-        return vec![rect];
+fn divider_ui(ui: &Ui, tab: &mut Tab, divider: &geometry::Divider, t: Theme) {
+    let hit = ui
+        .interact(
+            divider.rect,
+            ui.id().with(("divider", tab.id)),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(if divider.vertical {
+            CursorIcon::ResizeHorizontal
+        } else {
+            CursorIcon::ResizeVertical
+        });
+    if hit.double_clicked() {
+        tab.ratio = 0.5;
     }
-    let cols = tab.mode.columns(count, rect);
-    let rows = count.div_ceil(cols);
-    tab.columns = cols;
-    let mut result = Vec::new();
-    if count == 2 {
-        let vertical = cols == 2;
-        let (start, width) = if vertical {
-            (rect.left(), rect.width())
-        } else {
-            (rect.top(), rect.height())
-        };
-        // Clamp the displayed split, not the saved ratio, on a temporary resize.
-        let min = if vertical {
-            (156. / width).clamp(0.12, 0.5)
-        } else {
-            (84. / width).clamp(0.12, 0.5)
-        };
-        let at = start + width * tab.ratio.clamp(min, 1. - min);
-        let mut a = rect;
-        let mut b = rect;
-        let divider = if vertical {
-            a.max.x = at - 3.;
-            b.min.x = at + 3.;
-            box_at(at - 3., rect.top(), 6., rect.height())
-        } else {
-            a.max.y = at - 3.;
-            b.min.y = at + 3.;
-            box_at(rect.left(), at - 3., rect.width(), 6.)
-        };
-        let hit = ui
-            .interact(
-                divider,
-                ui.id().with(("divider", tab.id)),
-                Sense::click_and_drag(),
-            )
-            .on_hover_cursor(if vertical {
-                CursorIcon::ResizeHorizontal
-            } else {
-                CursorIcon::ResizeVertical
-            });
-        if hit.double_clicked() {
-            tab.ratio = 0.5;
+    if hit.dragged() {
+        if let Some(pos) = hit.interact_pointer_pos() {
+            tab.ratio = divider.ratio_at(pos);
         }
-        if hit.dragged() {
-            if let Some(pos) = hit.interact_pointer_pos() {
-                let relative = (if vertical { pos.x } else { pos.y }) - start;
-                tab.ratio = (relative / width).clamp(min, 1. - min);
-            }
-        }
-        let p = ui.painter();
-        p.rect_filled(divider, 0., t.panel);
-        let grip = if vertical {
-            vec2(3., 32.)
-        } else {
-            vec2(32., 3.)
-        };
-        p.rect_filled(
-            Rect::from_center_size(divider.center(), grip),
-            2.,
-            mix(t.muted, t.accent, t.hover(&hit)),
-        );
-        return vec![a, b];
     }
-    let h = rect.height() / rows as f32;
-    for i in 0..count {
-        let row = i / cols;
-        let width = rect.width() / cols.min(count - row * cols) as f32;
-        result.push(
-            box_at(
-                rect.left() + width * (i % cols) as f32,
-                rect.top() + h * row as f32,
-                width,
-                h,
-            )
-            .shrink(2.),
-        );
-    }
-    result
+    let p = ui.painter();
+    p.rect_filled(divider.rect, 0., t.panel);
+    let grip = if divider.vertical {
+        vec2(3., 32.)
+    } else {
+        vec2(32., 3.)
+    };
+    p.rect_filled(
+        Rect::from_center_size(divider.rect.center(), grip),
+        2.,
+        mix(t.muted, t.accent_text, t.hover(&hit)),
+    );
 }
 
 impl Velox {
@@ -375,45 +300,27 @@ impl Velox {
         let Some(tab) = self.tabs.get_mut(self.current) else {
             return;
         };
-        let mut rect = ui.max_rect();
         let mut action = None;
-        let mut font = FontId::monospace(self.settings.font);
-        if self.settings.face == 1 {
-            font.family = FontFamily::Name("Consolas".into());
-        } else if self.settings.face == 2 {
-            font.family = FontFamily::Name("Custom".into());
-        }
-        let scale = ui.ctx().pixels_per_point();
-        let step = ui.fonts(|f| {
-            vec2(
-                (f.glyph_width(&font, 'M') * scale).round() / scale,
-                (f.row_height(&font) + self.settings.spacing as f32).ceil(),
-            )
-        });
+        let viewport =
+            geometry::Viewport::new(ui.ctx(), ui.max_rect(), &self.settings, self.focus_mode);
         let style = TerminalStyle {
             search: (self.panel == Some(Panel::Find)).then_some(&self.search),
-            font: &font,
-            step,
+            font: &viewport.font,
+            step: viewport.step,
             colors,
             settings: &self.settings,
             hints: self.settings.hints && self.panel.is_none(),
             language: self.settings.hints_locale(),
         };
-        let zoomed = tab.zoomed || self.focus_mode;
-        let member_row = tab.group()
-            && !zoomed
-            && self.settings.tab_style == 0
-            && (tab.mode == Layout::Stack || tab.panes.len() > tab.mode.capacity(rect));
-        if member_row {
-            let bar = box_at(rect.left(), rect.top(), rect.width(), 36.);
+        let layout = viewport.layout(tab.mode, tab.panes.len(), tab.focus, tab.ratio, tab.zoomed);
+        if let Some(bar) = layout.member_bar {
             action = member_bar(ui, tab, bar, &mut self.drag, t);
-            rect.min.y += 36.;
         }
-        let capacity = if zoomed { 1 } else { tab.mode.capacity(rect) };
-        let start = tab.focus / capacity * capacity;
-        let count = (tab.panes.len() - start).min(capacity);
-        if count == 1 && !zoomed && tab.mode != Layout::Grid {
-            tab.columns = 1;
+        if layout.count > 1 || !(tab.zoomed || self.focus_mode || tab.mode == Layout::Grid) {
+            tab.columns = layout.columns;
+        }
+        if let Some(divider) = &layout.divider {
+            divider_ui(ui, tab, divider, t);
         }
         let tint = tab.tint(t);
         let dropping = self.panel.is_none()
@@ -421,21 +328,17 @@ impl Velox {
         let pointer = dropping
             .then(|| crate::paths::drop_position(ui.ctx()))
             .flatten();
-        for (i, area) in cells(ui, tab, rect, count, t).into_iter().enumerate() {
-            let index = start + i;
-            let mut work = area;
-            if tab.group()
-                && !self.focus_mode
-                && !member_row
-                && (tab.zoomed || tab.mode != Layout::Stack)
-            {
-                let bar = box_at(work.left() + 3., work.top() + 3., work.width() - 6., 28.);
+        for i in 0..layout.count {
+            let index = layout.start + i;
+            let area = layout.area(i);
+            let work = layout.terminal(area);
+            if layout.pane_bar {
+                let bar = box_at(area.left() + 3., area.top() + 3., area.width() - 6., 28.);
                 if let Some(a) = pane_strip(ui, tab, index, bar, &mut self.drag, t) {
                     action = Some(a);
                 }
-                work.min.y += 31.;
             }
-            if tab.group() && count > 1 {
+            if layout.count > 1 {
                 let f = t.fade(
                     ui.ctx(),
                     ui.id().with(("focus", tab.id, index)),
@@ -469,7 +372,7 @@ impl Velox {
                     p.rect_stroke(
                         area.shrink(3.),
                         8.,
-                        Stroke::new(1.5_f32, t.accent),
+                        Stroke::new(1.5_f32, t.accent_text),
                         StrokeKind::Inside,
                     );
                     let badge = Rect::from_center_size(area.center(), vec2(188., 38.));
@@ -480,7 +383,7 @@ impl Velox {
                         Align2::CENTER_CENTER,
                         crate::i18n::tr("Insert paths"),
                         14.,
-                        t.accent,
+                        t.accent_text,
                     );
                 } else {
                     let pane = &mut tab.panes[index];
@@ -548,13 +451,14 @@ impl Tab {
         }
     }
     pub(super) fn tint(&self, t: Theme) -> C {
-        [
+        let color = [
             t.accent,
             C::from_rgb(161, 157, 255),
             C::from_rgb(255, 178, 115),
             C::from_rgb(109, 196, 255),
             C::from_rgb(244, 134, 173),
-        ][self.id as usize % 5]
+        ][self.id as usize % 5];
+        t.readable(color)
     }
     fn remove(&mut self, idx: usize) -> Pane {
         self.zoomed = false;
@@ -594,7 +498,8 @@ enum DropTarget {
 #[derive(Default)]
 pub(super) struct Drag {
     pub source: Option<Source>,
-    pub slots: Vec<(u64, Rect)>,
+    // Keep drop previews at the painted bounds even when the hit area is taller.
+    pub slots: Vec<(u64, Rect, f32)>,
 }
 
 impl Velox {
@@ -791,8 +696,8 @@ impl Velox {
 
     fn target(&self, src: Source, pos: Pos2, content: Rect) -> Option<(DropTarget, Rect, String)> {
         let side = self.settings.tab_style == 2;
-        for (i, &(id, r)) in self.drag.slots.iter().enumerate() {
-            if !r.expand(2.).contains(pos) {
+        for (i, &(id, r, top)) in self.drag.slots.iter().enumerate() {
+            if !r.with_min_y(top).expand(2.).contains(pos) {
                 continue;
             }
             let point = if side {
@@ -957,7 +862,8 @@ impl Velox {
         if let Some((_, r, text)) = target {
             painter.rect_filled(r, 7., t.accent.gamma_multiply(0.13));
             painter.rect_stroke(r, 7., Stroke::new(2_f32, t.accent), StrokeKind::Inside);
-            let g = painter.layout_no_wrap(text, FontId::proportional(14.), t.base);
+            let ink = t.on_accent();
+            let g = painter.layout_no_wrap(text, FontId::proportional(14.), ink);
             let size = g.size() + vec2(26., 16.);
             let center = if r.height() > 65. && r.width() > size.x {
                 r.center()
@@ -967,7 +873,7 @@ impl Velox {
             let bounds = ctx.screen_rect().shrink(4.).shrink2(size / 2.);
             let bubble = Rect::from_center_size(bounds.clamp(center), size);
             painter.rect_filled(bubble, 9., t.accent);
-            painter.galley(bubble.center() - g.size() / 2., g, t.base);
+            painter.galley(bubble.center() - g.size() / 2., g, ink);
         }
     }
 }
@@ -989,7 +895,7 @@ mod tests {
 
     #[test]
     fn moving_tabs_and_panes_preserves_group_geometry_and_identity() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = split(&ctx);
         let id = app.tabs[0].id;
         let original = app.tabs[0].panes[1].session.parser.clone();
@@ -1023,7 +929,7 @@ mod tests {
 
     #[test]
     fn dragging_a_background_group_member_targets_the_visible_workspace() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = split(&ctx);
         app.settings.tab_style = 2;
         let src = Source {
@@ -1070,7 +976,7 @@ mod tests {
 
     #[test]
     fn sidebar_collapse_focus_and_close_keep_other_groups_running() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = split(&ctx);
         app.settings.tab_style = 2;
         app.tabs[0].change_layout(Layout::Stack);
@@ -1097,7 +1003,7 @@ mod tests {
 
     #[test]
     fn compact_picker_and_narrow_settings_keep_navigation_available() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = split(&ctx);
         app.settings.tab_style = 1;
         app.tabs[0].change_layout(Layout::Stack);

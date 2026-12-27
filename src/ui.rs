@@ -1,4 +1,8 @@
-use crate::{config::Profile, view::Theme};
+use crate::{
+    config::{Profile, Settings},
+    palette::InterfaceColors,
+    view::Theme,
+};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32 as C, Context, FontId, Id, Painter, Pos2, Rect, Response,
     Sense, Shape, Stroke, StrokeKind, Ui,
@@ -14,7 +18,73 @@ pub fn mix(a: C, b: C, amount: f32) -> C {
     )
 }
 
+fn luminance(color: C) -> f32 {
+    let c = egui::Rgba::from(color);
+    0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+}
+
+fn contrast(a: C, b: C) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn ink(background: C) -> C {
+    if luminance(background) > 0.179 {
+        C::BLACK
+    } else {
+        C::WHITE
+    }
+}
+
 impl Theme {
+    pub fn interface(index: usize, colors: InterfaceColors) -> Self {
+        let mut theme = Self::new(index);
+        if let Some(panel) = colors.background {
+            let text = ink(panel);
+            // Give panels some depth while keeping text legible on midtones.
+            let layer = if contrast(panel, text) > 7. {
+                text
+            } else if text == C::WHITE {
+                C::BLACK
+            } else {
+                C::WHITE
+            };
+            theme.panel = panel;
+            theme.base = mix(panel, layer, 0.035);
+            theme.active = mix(panel, layer, 0.125);
+            theme.text = text;
+            theme.muted = mix(panel, text, 0.73);
+            if contrast(theme.accent, theme.surface()) < 3. {
+                theme.accent = mix(theme.accent, text, 0.65);
+            }
+        }
+        if let Some(accent) = colors.accent {
+            theme.accent = accent;
+        }
+        theme.accent_text = theme.readable(theme.accent);
+        theme
+    }
+
+    // Keep the chosen fill intact. Small labels and icons also have to work
+    // when the user chooses the same color for the accent and the background.
+    pub fn readable(self, color: C) -> C {
+        for amount in [0., 0.25, 0.5, 0.75] {
+            let candidate = mix(color, self.text, amount);
+            if contrast(self.panel, candidate) >= 4.5 && contrast(self.active, candidate) >= 4.5 {
+                return candidate;
+            }
+        }
+        self.text
+    }
+
+    pub fn on_accent(self) -> C {
+        if contrast(self.panel, self.accent) >= 4.5 {
+            self.panel
+        } else {
+            ink(self.accent)
+        }
+    }
+
     pub fn line(self) -> C {
         mix(self.base, self.muted, 0.19)
     }
@@ -37,24 +107,68 @@ impl Theme {
         }
         ctx.animate_value_with_time(id, x, 0.10)
     }
-    pub fn animated(ctx: &Context, choice: usize, motion: bool) -> Self {
-        let target = Self {
-            motion,
-            ..Self::new(choice)
+    pub fn animated(ctx: &Context, settings: &Settings) -> Self {
+        let scheme = |index| Self {
+            motion: settings.motion,
+            ..Self::interface(index, settings.interface[index])
         };
-        let mut result = Self::new(0);
-        result.motion = motion;
+        if !settings.motion {
+            return scheme(settings.theme);
+        }
+        let mut result = scheme(0);
         for i in [1, 2] {
-            let f = target.fade(ctx, Id::new(("scheme", i)), choice == i, 0.2);
-            let b = Self::new(i);
+            let f = result.fade(ctx, Id::new(("scheme", i)), settings.theme == i, 0.2);
+            if f == 0. {
+                continue;
+            }
+            let b = scheme(i);
             result.base = mix(result.base, b.base, f);
             result.panel = mix(result.panel, b.panel, f);
             result.accent = mix(result.accent, b.accent, f);
+            result.accent_text = mix(result.accent_text, b.accent_text, f);
             result.active = mix(result.active, b.active, f);
             result.text = mix(result.text, b.text, f);
             result.muted = mix(result.muted, b.muted, f);
         }
         result
+    }
+}
+
+#[test]
+fn custom_interface_background_keeps_text_legible() {
+    for panel in [
+        0x000000, 0x091734, 0x695a82, 0x767676, 0x777777, 0xffffff, 0xeff4fa, 0xff8800, 0x2266cc,
+    ]
+    .map(crate::palette::rgb)
+    {
+        let theme = Theme::interface(
+            0,
+            InterfaceColors {
+                background: Some(panel),
+                accent: None,
+            },
+        );
+        assert_eq!(theme.panel, panel);
+        for area in [theme.panel, theme.surface(), theme.active] {
+            assert!(contrast(theme.text, area) >= 4.5, "{panel:?} {area:?}");
+        }
+        assert!(contrast(theme.on_accent(), theme.accent) >= 4.5);
+        assert!(theme.panel != theme.active);
+        let same = Theme::interface(
+            0,
+            InterfaceColors {
+                background: Some(panel),
+                accent: Some(panel),
+            },
+        );
+        assert_eq!(same.accent, panel);
+        assert!(contrast(same.on_accent(), same.accent) >= 4.5);
+        for area in [same.panel, same.surface(), same.active] {
+            assert!(
+                contrast(same.accent_text, area) >= 4.5,
+                "{panel:?} {area:?}"
+            );
+        }
     }
 }
 
@@ -248,7 +362,7 @@ pub fn tool(
     let opacity = if selected { 1. } else { f };
     p.rect_filled(rect.shrink(1.), 6., fill.gamma_multiply(opacity));
     let ink = if selected {
-        t.accent
+        t.accent_text
     } else {
         mix(t.muted, t.text, f)
     };

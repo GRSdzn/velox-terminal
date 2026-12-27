@@ -16,6 +16,7 @@ pub struct Theme {
     pub panel: C,
     pub active: C,
     pub accent: C,
+    pub accent_text: C,
     pub text: C,
     pub muted: C,
 }
@@ -34,6 +35,7 @@ impl Theme {
             panel,
             active,
             accent,
+            accent_text: accent,
             text,
             muted,
         }
@@ -104,6 +106,17 @@ pub struct TerminalStyle<'a> {
     pub settings: &'a crate::config::Settings,
     pub hints: bool,
     pub language: usize,
+}
+
+/// ConPTY and the renderer must agree on how many complete cells fit in a pane.
+pub(crate) fn grid_bounds(rect: Rect, step: Vec2, padding: u8) -> (Pos2, (u16, u16)) {
+    let pad = (padding as f32)
+        .min(((rect.height() - step.y * 2.) / 2.).max(0.))
+        .min(((rect.width() - step.x * 2.) / 2.5).max(0.));
+    let inset = vec2((pad * 1.25).round(), pad);
+    let cols = ((rect.width() - inset.x * 2.) / step.x).clamp(2., 600.) as u16;
+    let rows = ((rect.height() - inset.y * 2.) / step.y).clamp(2., 300.) as u16;
+    (rect.min + inset, (rows, cols))
 }
 
 type Cell = (u16, u16);
@@ -226,7 +239,7 @@ impl Pane {
         index: usize,
         rect: Rect,
         active: bool,
-        mut theme: Theme,
+        theme: Theme,
         style: &TerminalStyle<'_>,
     ) -> Interaction {
         let TerminalStyle {
@@ -246,15 +259,10 @@ impl Pane {
             padding,
             ..
         } = *settings;
-        theme.base = colors[palette::BACKGROUND];
-        theme.text = colors[palette::TEXT];
-        let pad = (padding as f32)
-            .min(((rect.height() - step.y * 2.) / 2.).max(0.))
-            .min(((rect.width() - step.x * 2.) / 2.5).max(0.));
-        let inset = vec2((pad * 1.25).round(), pad);
-        let origin = rect.min + inset;
-        let cols = ((rect.width() - inset.x * 2.) / step.x).clamp(2., 600.) as u16;
-        let rows = ((rect.height() - inset.y * 2.) / step.y).clamp(2., 300.) as u16;
+        let background = colors[palette::BACKGROUND];
+        let accent = colors[palette::ACCENT];
+        let muted = crate::ui::mix(background, colors[palette::TEXT], 0.66);
+        let (origin, (rows, cols)) = grid_bounds(rect, step, padding);
         if self.session.size != (rows, cols) {
             self.selection = None;
             self.motion = ScrollMotion::default();
@@ -382,11 +390,11 @@ impl Pane {
                     vec2(rect.width() - 4., step.y),
                 ),
                 0.,
-                theme.accent.gamma_multiply(0.065),
+                accent.gamma_multiply(0.065),
             );
         }
         self.grid
-            .paint(&painter, origin, fraction, step, font, theme.base);
+            .paint(&painter, origin, fraction, step, font, background);
         if let Some(search) = search.filter(|_| active && !moving) {
             for hit in search.visible(revision, target, rows) {
                 let row = target + usize::from(rows) - 1 - hit.depth;
@@ -395,12 +403,12 @@ impl Pane {
                 painter.rect_filled(
                     Rect::from_min_size(top, vec2(width, step.y)),
                     2.,
-                    theme.accent.gamma_multiply(0.20),
+                    accent.gamma_multiply(0.20),
                 );
             }
         }
         if let Some(link) = link {
-            link.show(&painter, &response, origin, step, cols, theme.accent);
+            link.show(&painter, &response, origin, step, cols, accent);
         }
         self.hint = None;
         if show_cursor {
@@ -421,7 +429,7 @@ impl Pane {
                         Align2::LEFT_CENTER,
                         &hint.suffix,
                         font.clone(),
-                        theme.muted,
+                        muted,
                     );
                     let tip = format!("{}   ·   →", hint.description);
                     let galley = painter.layout_no_wrap(tip, FontId::proportional(12.), theme.text);
@@ -484,7 +492,7 @@ impl Pane {
                 painter.rect_filled(
                     grip.shrink2(vec2(2. - hover, 0.)),
                     4.,
-                    theme.muted.gamma_multiply(0.45 + hover * 0.45),
+                    muted.gamma_multiply(0.45 + hover * 0.45),
                 );
             }
             if let Some(pos) = hit

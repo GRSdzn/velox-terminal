@@ -42,7 +42,7 @@ fn notes(ui: &mut Ui, text: &str, t: Theme) {
             clean = format!("•  {item}");
         }
         ui.add_space(if heading { 14. } else { 8. });
-        description(ui, &clean, if heading { t.accent } else { t.text });
+        description(ui, &clean, if heading { t.accent_text } else { t.text });
     }
 }
 
@@ -106,8 +106,8 @@ impl Velox {
             )
         } else if let Some(release) = &state.latest {
             match release.comparison {
-                Ordering::Greater => (tr("A newer version is available"), t.accent),
-                Ordering::Equal => (tr("You’re up to date"), t.accent),
+                Ordering::Greater => (tr("A newer version is available"), t.accent_text),
+                Ordering::Equal => (tr("You’re up to date"), t.accent_text),
                 Ordering::Less => (tr("Your build is newer than the latest release"), t.text),
             }
         } else {

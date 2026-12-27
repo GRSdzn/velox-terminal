@@ -165,6 +165,13 @@ pub fn translate(locale: usize, key: &'static str) -> &'static str {
         "Exited" => ("Завершено", "Finalizado"),
         "Keyboard shortcuts" => ("Сочетания клавиш", "Atajos de teclado"),
         "Terminal background" => ("Фон терминала", "Fondo del terminal"),
+        "Velox background" => ("Фон Velox", "Fondo de Velox"),
+        "Interface background" => ("Фон интерфейса", "Fondo de la interfaz"),
+        "Editor background" => ("Фон редактора", "Fondo del editor"),
+        "Interface theme" => ("Тема интерфейса", "Tema de la interfaz"),
+        "Terminal palette" => ("Палитра терминала", "Paleta del terminal"),
+        "Terminal accent" => ("Акцент терминала", "Acento del terminal"),
+        "Choose color" => ("Выбрать цвет", "Elegir color"),
         "Transparency" => ("Прозрачность", "Transparencia"),
         "Windows could not enable transparency" => (
             "Windows не смогла включить прозрачность",

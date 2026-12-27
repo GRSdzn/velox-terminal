@@ -1,6 +1,6 @@
 use crate::{
     keys::{Action, Bindings},
-    palette::{self, Palette},
+    palette::{self, InterfaceColors, Palette},
 };
 use portable_pty::CommandBuilder;
 use std::{env, fs, io, path::PathBuf};
@@ -108,6 +108,7 @@ pub struct Settings {
     pub padding: u8,
     pub keys: Bindings,
     pub colors: Palette,
+    pub interface: [InterfaceColors; 3],
     pub tab_style: usize,
     pub face: usize,
     pub cursor: usize,
@@ -202,7 +203,12 @@ impl Settings {
         }
         let mut prefs = Self::parse(&ini);
         // Reject unsupported keys and invalid values, including conflicting shortcuts.
-        if prefs.portable() != backup {
+        let mut canonical = prefs.portable();
+        // Backups through 0.3.2 had no independent interface colors.
+        if !backup.settings.keys().any(|k| k.starts_with("ui.")) {
+            canonical.settings.retain(|k, _| !k.starts_with("ui."));
+        }
+        if canonical != backup {
             return None;
         }
         prefs.restore_session = self.restore_session;
@@ -243,6 +249,7 @@ impl Settings {
             padding: 12,
             keys: Bindings::default(),
             colors: Palette::default(),
+            interface: Default::default(),
             tab_style: 0,
             face: 0,
             cursor: 0,
@@ -261,6 +268,7 @@ impl Settings {
         };
         let mut keys = vec![];
         let mut preset = None;
+        let mut legacy_accent = true;
         for line in text.lines() {
             if let Some((key, value)) = line.split_once('=') {
                 match key {
@@ -307,6 +315,24 @@ impl Settings {
                             .filter(|i| *i < palette::NAMES.len())
                     }
                     k if k.starts_with("key.") => keys.push((&k[4..], value)),
+                    k if k.starts_with("ui.") => {
+                        let Some((index, role)) = k[3..].split_once('.') else {
+                            continue;
+                        };
+                        let Some(ui) = index
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| prefs.interface.get_mut(i))
+                        else {
+                            continue;
+                        };
+                        match role {
+                            "background" => ui.background = palette::parse(value),
+                            "accent" => ui.accent = palette::parse(value),
+                            _ => continue,
+                        }
+                        legacy_accent = false;
+                    }
                     k if k.starts_with("color.") => {
                         if let Some((scheme, slot)) = k[6..].split_once('.') {
                             let Some(s) = scheme
@@ -330,6 +356,13 @@ impl Settings {
             }
         }
         prefs.colors.preset = preset.unwrap_or(prefs.theme);
+        // Preserve the visible accent once when migrating from a shared palette.
+        if legacy_accent
+            && (prefs.colors.preset != prefs.theme
+                || prefs.colors.overrides[prefs.colors.preset][palette::ACCENT].is_some())
+        {
+            prefs.interface[prefs.theme].accent = Some(prefs.colors.colors()[palette::ACCENT]);
+        }
         prefs.keys.load(&keys);
         prefs
     }
@@ -370,6 +403,17 @@ impl Settings {
         result += &format!("right_paste={}\n", self.right_paste);
         result += &format!("restore_session={}\n", self.restore_session);
         result += &format!("global_dropdown={}\n", self.global_dropdown);
+        for (i, ui) in self.interface.iter().enumerate() {
+            if let Some(background) = ui.background {
+                result += &format!("ui.{i}.background={}\n", palette::hex(background));
+            }
+            if let Some(accent) = ui.accent {
+                result += &format!("ui.{i}.accent={}\n", palette::hex(accent));
+            } else if i == self.theme {
+                // An explicit default keeps terminal accents separate after a reset.
+                result += &format!("ui.{i}.accent=auto\n");
+            }
+        }
         for (scheme, palette) in self.colors.overrides.iter().enumerate() {
             for (i, c) in palette.iter().enumerate() {
                 if let Some(c) = c {
@@ -425,6 +469,69 @@ fn portable_settings_validate_and_keep_local_state() {
     ] {
         assert!(local.parse_backup(&invalid).is_none());
     }
+}
+
+#[test]
+fn terminal_and_interface_colors_round_trip_independently() {
+    let prefs = Settings::parse(concat!(
+        "theme=2\npalette=1\ncolor.1.17=#080F26\ncolor.1.20=#99FFCC\n",
+        "ui.2.background=#211735\nui.2.accent=#FBBAAE\nui.0.background=#F0F2FF\n"
+    ));
+    let json = serde_json::to_string(&prefs.portable()).unwrap();
+    for mut saved in [
+        Settings::parse(&prefs.serialize()),
+        Settings::parse("").parse_backup(&json).unwrap(),
+    ] {
+        assert_eq!(saved.interface, prefs.interface);
+        assert_eq!(saved.colors, prefs.colors);
+        assert_eq!(
+            saved.interface[saved.theme].background,
+            Some(palette::rgb(0x211735))
+        );
+        assert_eq!(
+            saved.interface[saved.theme].accent,
+            Some(palette::rgb(0xfbbaae))
+        );
+        assert_eq!(
+            saved.colors.colors()[palette::BACKGROUND],
+            palette::rgb(0x080f26)
+        );
+        saved.theme = 0;
+        assert_eq!(
+            saved.interface[saved.theme].background,
+            Some(palette::rgb(0xf0f2ff))
+        );
+        assert_eq!(saved.colors, prefs.colors);
+        saved.colors.preset = 3;
+        assert_eq!(saved.interface, prefs.interface);
+    }
+    for bad in ["#BEE", "bogus", "#000000FF"] {
+        assert!(prefs.parse_backup(&json.replace("#211735", bad)).is_none());
+    }
+}
+
+#[test]
+fn shared_accents_migrate_once_and_can_be_reset() {
+    let mut prefs = Settings::parse("theme=0\npalette=3\ncolor.3.20=#9B88F0\n");
+    let old = palette::rgb(0x9b88f0);
+    assert_eq!(prefs.interface[0].accent, Some(old));
+    let mut backup = prefs.portable();
+    backup.settings.retain(|key, _| !key.starts_with("ui."));
+    let old_json = serde_json::to_string(&backup).unwrap();
+    assert_eq!(
+        Settings::parse("")
+            .parse_backup(&old_json)
+            .unwrap()
+            .interface,
+        prefs.interface
+    );
+    prefs.interface[0].accent = None;
+    let restored = Settings::parse(&prefs.serialize());
+    assert_eq!(restored.interface[0].accent, None);
+    assert_eq!(restored.colors.colors()[palette::ACCENT], old);
+    let regular = Settings::parse("theme=1\n");
+    assert_eq!(regular.colors.preset, 1);
+    assert_eq!(regular.interface[1], InterfaceColors::default());
 }
 
 #[test]

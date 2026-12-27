@@ -11,7 +11,7 @@ impl Velox {
             ui.painter(),
             Icon::Folder,
             pos2(left + 10., top + 28.),
-            t.accent,
+            t.accent_text,
         );
         label(
             ui.painter(),
@@ -111,7 +111,7 @@ impl Velox {
                 &p,
                 Icon::Stack,
                 body.left_center() + vec2(16., 0.),
-                t.accent,
+                t.accent_text,
             );
             label(
                 &p,

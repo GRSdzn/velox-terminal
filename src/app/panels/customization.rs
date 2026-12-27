@@ -1,17 +1,19 @@
 use super::*;
-use crate::{keys::Bindings, palette};
+use crate::keys::Bindings;
 
 pub(super) fn choices(ui: &mut Ui, t: Theme, id: &str, names: &[&str], value: &mut usize) -> bool {
     let r = row(ui, 34.);
     let p = ui.painter();
     p.rect_filled(r, 7., t.panel);
     let w = r.width() / names.len() as f32;
-    let left = t.tween(ui.ctx(), ui.id().with(("choices", id)), *value as f32 * w);
+    // Animate the selected index. A width change is a layout update, not a selection change.
+    let left = t.tween(ui.ctx(), ui.id().with(("choices", id)), *value as f32) * w;
     p.rect_filled(
         box_at(r.left() + left, r.top(), w, 34.).shrink(3.),
         5.,
         t.active,
     );
+    let mut next = *value;
     for (i, &name) in names.iter().enumerate() {
         let cell = box_at(r.left() + i as f32 * w, r.top(), w, 34.);
         let resp = ui
@@ -23,12 +25,13 @@ pub(super) fn choices(ui: &mut Ui, t: Theme, id: &str, names: &[&str], value: &m
             mix(t.muted, t.text, t.hover(&resp))
         };
         label(p, cell.center(), Align2::CENTER_CENTER, name, 12.5, ink);
-        if resp.clicked() && i != *value {
-            *value = i;
-            return true;
+        if resp.clicked() {
+            next = i;
         }
     }
-    false
+    let changed = next != *value;
+    *value = next;
+    changed
 }
 
 pub(super) fn button(ui: &Ui, r: Rect, name: &str, t: Theme, primary: bool) -> bool {
@@ -47,7 +50,7 @@ pub(super) fn button(ui: &Ui, r: Rect, name: &str, t: Theme, primary: bool) -> b
         Align2::CENTER_CENTER,
         name,
         13.,
-        if primary { t.panel } else { t.text },
+        if primary { t.on_accent() } else { t.text },
     );
     resp.clicked()
 }
@@ -83,7 +86,7 @@ pub(super) fn switch(ui: &mut Ui, t: Theme, name: &str, value: &mut bool) -> boo
     p.circle_filled(
         center + vec2((amount - 0.5) * 17., 0.),
         7.4,
-        mix(t.text, t.panel, amount),
+        mix(t.text, t.on_accent(), amount),
     );
     hit.clicked()
 }
@@ -108,7 +111,7 @@ pub(super) fn slider(
     ui.push_id(name, |ui| {
         ui.spacing_mut().slider_width = 119.;
         ui.visuals_mut().selection.bg_fill = t.accent;
-        ui.visuals_mut().selection.stroke.color = t.panel;
+        ui.visuals_mut().selection.stroke.color = t.on_accent();
         ui.put(
             box_at(space.right() - 179., space.top() + 4., 179., 30.),
             egui::Slider::new(value, 0..=end)
@@ -317,7 +320,7 @@ impl Velox {
                 Align2::LEFT_CENTER,
                 a.label(),
                 13.,
-                if active { t.accent } else { t.text },
+                if active { t.accent_text } else { t.text },
             );
             let current = if active {
                 crate::i18n::tr("Press keys…").into()
@@ -327,7 +330,7 @@ impl Velox {
             let galley = p.layout_no_wrap(
                 current,
                 FontId::monospace(11.5),
-                if active { t.accent } else { t.text },
+                if active { t.accent_text } else { t.text },
             );
             let key = Rect::from_center_size(
                 r.right_center() - vec2(galley.size().x / 2. + 15., 0.),
@@ -337,7 +340,7 @@ impl Velox {
             p.rect_stroke(
                 key,
                 5.,
-                Stroke::new(1_f32, if active { t.accent } else { t.line() }),
+                Stroke::new(1_f32, if active { t.accent_text } else { t.line() }),
                 StrokeKind::Inside,
             );
             p.galley(key.center() - galley.size() / 2., galley, t.text);
@@ -356,195 +359,6 @@ impl Velox {
                     C::LIGHT_RED,
                 );
             }
-        }
-    }
-
-    pub(super) fn palette_ui(&mut self, ui: &mut Ui, t: Theme) {
-        let mut changed = false;
-        let import = row(ui, 32.);
-        let title = if self.settings.colors.overrides[palette::CUSTOM]
-            .iter()
-            .any(Option::is_some)
-        {
-            crate::i18n::tr("Replace custom palette from JSON…")
-        } else {
-            crate::i18n::tr("Import palette from JSON…")
-        };
-        if button(ui, import, title, t, false) {
-            self.window.dialog = Some(crate::window::Dialog::Theme);
-        }
-        if let Some(err) = self.window.theme_error {
-            ui.colored_label(C::LIGHT_RED, err);
-        }
-        ui.add_space(8.);
-        if choices(
-            ui,
-            t,
-            "palette",
-            &palette::NAMES.map(crate::i18n::tr),
-            &mut self.settings.colors.preset,
-        ) {
-            self.hex.clear();
-            changed = true;
-        }
-        ui.add_space(10.);
-        let colors = self.settings.colors.colors();
-        caption(ui, crate::i18n::tr("Terminal and interface"), t);
-        for j in 0..(palette::COUNT - palette::TEXT) / 2 {
-            let line = row(ui, 32.);
-            for col in 0..2 {
-                let i = palette::TEXT + j * 2 + col;
-                let b = box_at(
-                    line.left() + line.width() / 2. * col as f32,
-                    line.top(),
-                    line.width() / 2. - 3.,
-                    31.,
-                );
-                let hit = item(ui, ui.id().with(("color", i)), b, self.swatch == i, t);
-                let swatch =
-                    Rect::from_center_size(b.left_center() + vec2(15., 0.), vec2(17., 17.));
-                ui.painter().rect_filled(swatch, 4., colors[i]);
-                ui.painter().rect_stroke(
-                    swatch,
-                    4.,
-                    Stroke::new(1_f32, t.muted.gamma_multiply(0.65)),
-                    StrokeKind::Inside,
-                );
-                label(
-                    ui.painter(),
-                    b.left_center() + vec2(30., 0.),
-                    Align2::LEFT_CENTER,
-                    crate::i18n::tr(palette::LABELS[i]),
-                    12.5,
-                    t.text,
-                );
-                if hit.clicked() {
-                    self.swatch = i;
-                    self.hex.clear();
-                }
-            }
-        }
-        caption(ui, crate::i18n::tr("ANSI · regular and bright colors"), t);
-        for j in 0..2 {
-            let line = row(ui, 31.);
-            let step = line.width() / 8.;
-            for col in 0..8 {
-                let i = j * 8 + col;
-                let b = box_at(line.left() + step * col as f32, line.top(), step, 31.).shrink(3.);
-                let hit = ui
-                    .interact(b, ui.id().with(("ansi", i)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(crate::i18n::tr(palette::LABELS[i]));
-                ui.painter().rect_filled(b, 5., colors[i]);
-                if self.swatch == i || hit.hovered() {
-                    ui.painter().rect_stroke(
-                        b.expand(2.),
-                        6.,
-                        Stroke::new(1.5_f32, t.text),
-                        StrokeKind::Inside,
-                    );
-                }
-                if hit.clicked() {
-                    self.swatch = i;
-                    self.hex.clear();
-                }
-            }
-        }
-        let idx = self.swatch;
-        let c = colors[idx];
-        let custom = &mut self.settings.colors.overrides[self.settings.colors.preset];
-        let field = row(ui, 42.);
-        label(
-            ui.painter(),
-            field.left_center() + vec2(4., 0.),
-            Align2::LEFT_CENTER,
-            crate::i18n::tr(palette::LABELS[idx]),
-            13.,
-            t.text,
-        );
-        let input = box_at(field.right() - 174., field.top() + 7., 91., 28.);
-        let edit = ui.put(
-            input,
-            egui::TextEdit::singleline(&mut self.hex)
-                .char_limit(7)
-                .font(FontId::monospace(13.))
-                .hint_text(palette::hex(c)),
-        );
-        if edit.changed() {
-            if let Some(new) = palette::parse(&self.hex) {
-                custom[idx] = Some(new);
-                changed = true;
-            }
-        }
-        if !self.hex.is_empty() && palette::parse(&self.hex).is_none() {
-            ui.painter().rect_stroke(
-                input,
-                5.,
-                Stroke::new(1_f32, C::LIGHT_RED),
-                StrokeKind::Inside,
-            );
-        }
-        if button(
-            ui,
-            box_at(field.right() - 76., field.top() + 7., 76., 28.),
-            crate::i18n::tr("Reset"),
-            t,
-            false,
-        ) {
-            custom[idx] = None;
-            self.hex.clear();
-            changed = true;
-        }
-        let mut channels = [c.r(), c.g(), c.b()];
-        for (i, ch) in channels.iter_mut().enumerate() {
-            let line = row(ui, 29.);
-            label(
-                ui.painter(),
-                line.left_center() + vec2(5., 0.),
-                Align2::LEFT_CENTER,
-                ["R", "G", "B"][i],
-                13.,
-                [C::LIGHT_RED, C::LIGHT_GREEN, C::LIGHT_BLUE][i],
-            );
-            ui.spacing_mut().slider_width = line.width() - 87.;
-            let slide = ui.put(
-                box_at(line.left() + 24., line.top(), line.width() - 24., 28.),
-                egui::Slider::new(ch, 0..=255),
-            );
-            if slide.changed() {
-                self.hex.clear();
-                changed = true;
-            }
-        }
-        if channels != [c.r(), c.g(), c.b()] {
-            custom[idx] = Some(C::from_rgb(channels[0], channels[1], channels[2]));
-        }
-        ui.add_space(6.);
-        let check = row(ui, 31.);
-        changed |= ui
-            .put(
-                check,
-                egui::Checkbox::new(
-                    &mut self.settings.color_prompt,
-                    crate::i18n::tr("Highlight prompt path in PowerShell and CMD"),
-                ),
-            )
-            .changed();
-        ui.add_space(6.);
-        let reset = row(ui, 31.);
-        if button(
-            ui,
-            reset,
-            crate::i18n::tr("Reset current palette"),
-            t,
-            false,
-        ) {
-            *custom = [None; palette::COUNT];
-            self.hex.clear();
-            changed = true;
-        }
-        if changed {
-            self.save();
         }
     }
 
@@ -620,7 +434,11 @@ impl Velox {
                     for (i, (layout, name, glyph)) in Layout::MODES.iter().enumerate() {
                         let b = box_at(line.left() + i as f32 * w, line.top(), w - 2., 54.);
                         let hit = item(ui, ui.id().with(("mode", i)), b, *layout == mode, t);
-                        let color = if *layout == mode { t.accent } else { t.text };
+                        let color = if *layout == mode {
+                            t.accent_text
+                        } else {
+                            t.text
+                        };
                         icon(ui.painter(), *glyph, b.center() - vec2(0., 10.), color);
                         label(
                             ui.painter(),

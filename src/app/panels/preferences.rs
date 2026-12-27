@@ -19,6 +19,7 @@ impl Page {
                 Icon::Gear,
                 &[
                     "Color scheme",
+                    "Interface theme",
                     "Language",
                     "Tab layout",
                     "Default profile",
@@ -54,6 +55,14 @@ impl Page {
                     "Argument",
                     "Operator",
                     "Interface accent",
+                    "Terminal accent",
+                    "Terminal background",
+                    "Velox background",
+                    "Interface background",
+                    "Editor background",
+                    "Terminal palette",
+                    "HEX",
+                    "RGB",
                     "Default text",
                 ],
             ),
@@ -68,7 +77,6 @@ impl Page {
                     "Drop-down terminal",
                     "Global shortcut for drop-down terminal",
                     "Full screen",
-                    "Terminal background",
                 ],
             ),
             Self::Input => (
@@ -133,7 +141,12 @@ impl Velox {
         let r = ui.max_rect();
         let p = ui.painter();
         p.hline(r.x_range(), r.top(), Stroke::new(1_f32, t.line()));
-        icon(p, Icon::Check, r.left_center() + vec2(20., 0.), t.accent);
+        icon(
+            p,
+            Icon::Check,
+            r.left_center() + vec2(20., 0.),
+            t.accent_text,
+        );
         label(
             p,
             r.left_center() + vec2(36., 0.),
@@ -145,7 +158,7 @@ impl Velox {
         if !self.tabs.is_empty() {
             let b = box_at(r.right() - 206., r.top() + 2., 194., r.height() - 4.);
             let hit = item(ui, ui.id().with("return-to-terminal"), b, false, t);
-            let ink = mix(t.muted, t.accent, t.hover(&hit));
+            let ink = mix(t.muted, t.accent_text, t.hover(&hit));
             icon(p, Icon::Commands, b.left_center() + vec2(14., 0.), ink);
             label(
                 p,
@@ -193,19 +206,6 @@ impl Velox {
                 t.text,
             );
         }
-        let x = r.left() + nav_width + 20.;
-        let available = r.width() - nav_width - 40.;
-        let show_preview = matches!(
-            self.page,
-            Page::Style | Page::Text | Page::Colors | Page::Window
-        );
-        let preview_width = if show_preview && available >= 765. && r.height() >= 290. {
-            (available * 0.38).clamp(280., 440.)
-        } else {
-            0.
-        };
-        let width =
-            (available - preview_width - if preview_width > 0. { 28. } else { 0. }).min(810.);
         let top = r.top();
         let filter = box_at(
             nav.left() + 14.,
@@ -251,7 +251,7 @@ impl Velox {
             changed = true;
         }
         let query = self.settings_query.trim().to_lowercase();
-        let matching: Vec<_> = Page::ALL
+        let mut matching: Vec<_> = Page::ALL
             .into_iter()
             .filter(|&p| {
                 p.matches(&query)
@@ -268,7 +268,10 @@ impl Velox {
         }
         let sections = Page::ALL.len() as f32;
         let item_height = ((r.height() - 106.) / sections).clamp(29., 41.);
-        for (i, &section) in Page::ALL.iter().enumerate() {
+        // Resolve navigation before painting either column. The old page's
+        // preview must never reserve space in the new page's first frame.
+        let items: [_; Page::ALL.len()] = std::array::from_fn(|i| {
+            let section = Page::ALL[i];
             let b = if sidebar {
                 box_at(
                     nav.left() + 12.,
@@ -280,16 +283,40 @@ impl Velox {
                 let w = (nav.width() - 28.) / sections;
                 box_at(nav.left() + 14. + i as f32 * w, top + 54., w - 3., 34.)
             };
+            let hit = ui
+                .interact(b, ui.id().with(("section", section)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if hit.clicked() {
+                self.choose_section(section);
+                if !matching.contains(&section) {
+                    self.settings_query.clear();
+                    matching = Page::ALL.to_vec();
+                    changed = true;
+                }
+            }
+            (section, hit)
+        });
+        for (section, hit) in items {
+            let b = hit.rect;
             let (title, glyph, _) = section.description();
-            let selected = section == self.page;
-            let hit = item(ui, ui.id().with(("section", section)), b, selected, t);
-            let ink = if selected {
-                t.accent
-            } else if !matching.contains(&section) {
+            let selected = t.fade(
+                ui.ctx(),
+                hit.id.with("selected"),
+                section == self.page,
+                0.09,
+            );
+            let hover = t.hover(&hit);
+            ui.painter().rect_filled(
+                b,
+                7.,
+                mix(t.active, t.accent, selected * 0.10).gamma_multiply(selected.max(hover)),
+            );
+            let normal = if !matching.contains(&section) {
                 mix(t.muted, t.panel, 0.5)
             } else {
-                mix(t.muted, t.text, t.hover(&hit))
+                mix(t.muted, t.text, hover)
             };
+            let ink = mix(normal, t.accent_text, selected);
             if sidebar {
                 icon(ui.painter(), glyph, b.left_center() + vec2(19., 0.), ink);
                 label(
@@ -302,18 +329,26 @@ impl Velox {
                 );
             } else {
                 icon(ui.painter(), glyph, b.center(), ink);
+                hit.on_hover_text(tr(title));
             }
             if section == Page::Updates && self.updates.available() {
                 ui.painter()
-                    .circle_filled(b.right_center() - vec2(12., 0.), 3.5, t.accent);
-            }
-            if hit.on_hover_text(tr(title)).clicked() {
-                self.choose_section(section);
-                if !matching.contains(&section) {
-                    self.settings_query.clear();
-                }
+                    .circle_filled(b.right_center() - vec2(12., 0.), 3.5, t.accent_text);
             }
         }
+        let x = r.left() + nav_width + 20.;
+        let available = r.width() - nav_width - 40.;
+        let show_preview = matches!(
+            self.page,
+            Page::Style | Page::Text | Page::Colors | Page::Window
+        );
+        let preview_width = if show_preview && available >= 765. && r.height() >= 290. {
+            (available * 0.38).clamp(280., 440.)
+        } else {
+            0.
+        };
+        let width =
+            (available - preview_width - if preview_width > 0. { 28. } else { 0. }).min(810.);
         let heading = if sidebar { top + 28. } else { top + 110. };
         label(
             ui.painter(),
@@ -340,14 +375,22 @@ impl Velox {
             width,
             (r.bottom() - heading - 39.).max(40.),
         );
-        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+        let mut body = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("settings-page", self.page))
+                .max_rect(bounds),
+        );
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(self.page)
+            // A fast click on another control can otherwise move the whole
+            // page by the distance the mouse travelled before the press.
+            .drag_to_scroll(ui.input(|i| i.has_touch_screen()))
             .auto_shrink(false);
         if changed {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         let side_file = preview_width >= 300. && r.height() >= self.preview_height() + 201.;
+        let side_colors = preview_width > 0. && r.height() >= self.preview_height() + 266.;
         scroll.show(&mut body, |ui| {
             if show_preview && preview_width == 0. && self.page != Page::Window {
                 let r = row(ui, self.preview_height());
@@ -362,7 +405,7 @@ impl Velox {
                     }
                 }
                 Page::Window => self.window_ui(ui, t),
-                Page::Colors => self.palette_ui(ui, t),
+                Page::Colors => self.palette_ui(ui, t, side_colors),
                 Page::Text => self.typography_ui(ui, t),
                 Page::Input => self.terminal_ui(ui, t),
                 Page::Keys => self.bindings_ui(ui, t),
@@ -406,15 +449,20 @@ impl Velox {
                 );
             }
             self.preview(ui, rect, t);
-            if side_file && self.page == Page::Style {
+            if (self.page == Page::Style && side_file) || (self.page == Page::Colors && side_colors)
+            {
                 let area = box_at(
                     rect.left(),
                     rect.bottom() + 16.,
                     rect.width(),
                     r.bottom() - rect.bottom() - 24.,
                 );
-                let mut file = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                self.preferences_file(&mut file, t);
+                let mut side = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                if self.page == Page::Colors {
+                    self.color_editor(&mut side, t);
+                } else {
+                    self.preferences_file(&mut side, t);
+                }
             }
         }
     }
@@ -546,7 +594,7 @@ impl Velox {
             p.hline(
                 (r.left() + 10.)..=(r.right() - 10.),
                 current.y - line_height * 0.5,
-                Stroke::new(1_f32, t.line()),
+                Stroke::new(1_f32, colors[palette::TEXT].gamma_multiply(0.09)),
             );
         }
         if self.settings.current_line {
@@ -558,7 +606,7 @@ impl Velox {
                     line_height,
                 ),
                 0.,
-                t.accent.gamma_multiply(0.08),
+                colors[palette::ACCENT].gamma_multiply(0.065),
             );
         }
         let prompt = p.text(
@@ -629,9 +677,9 @@ impl Velox {
                 tile,
                 68.,
             );
-            if theme_tile(ui, rect, i, name, self.settings.theme == i, t) {
+            if theme_tile(ui, rect, i, name, &self.settings, t) && self.settings.theme != i {
                 self.settings.theme = i;
-                self.settings.colors.preset = i;
+                self.hex.clear();
                 dirty = true;
             }
         }
@@ -765,7 +813,7 @@ impl Velox {
             dirty = true;
             ui.ctx().request_repaint();
         }
-        caption(ui, crate::i18n::tr("Color scheme"), t);
+        caption(ui, tr("Interface theme"), t);
         dirty |= self.theme_tiles(ui, t);
         ui.add_space(8.);
         caption(ui, crate::i18n::tr("Tab layout"), t);
@@ -810,7 +858,12 @@ impl Velox {
                 t.text,
             );
             if i == default {
-                icon(p, Icon::Check, r.right_center() - vec2(18., 0.), t.accent);
+                icon(
+                    p,
+                    Icon::Check,
+                    r.right_center() - vec2(18., 0.),
+                    t.accent_text,
+                );
             }
             if hit.clicked() {
                 self.settings.profile = profile.name.into();

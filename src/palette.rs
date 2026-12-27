@@ -34,13 +34,19 @@ pub const LABELS: [&str; COUNT] = [
     "Terminal background",
     "Cursor",
     "Selection",
-    "Interface accent",
+    "Terminal accent",
     "Prompt path",
     "Command",
     "Option",
     "Argument",
     "Operator",
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterfaceColors {
+    pub background: Option<C>,
+    pub accent: Option<C>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {

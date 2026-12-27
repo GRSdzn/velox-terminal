@@ -97,7 +97,7 @@ impl Velox {
             ui.painter(),
             Icon::Commands,
             field.left_center() + vec2(18., 0.),
-            t.accent,
+            t.accent_text,
         );
         let edit = ui.put(
             box_at(
@@ -216,7 +216,7 @@ impl Velox {
                         Align2::LEFT_CENTER,
                         &entry.title,
                         14.,
-                        if selected { t.accent } else { t.text },
+                        if selected { t.accent_text } else { t.text },
                     );
                     label(
                         &ui.painter_at(right),

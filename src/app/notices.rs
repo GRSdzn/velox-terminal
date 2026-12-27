@@ -101,7 +101,7 @@ impl Velox {
                         Icon::Check
                     },
                     r.left_center() + vec2(19., 0.),
-                    t.accent,
+                    t.accent_text,
                 );
                 label(
                     &ui.painter_at(r.shrink2(vec2(8., 0.))),
@@ -148,7 +148,7 @@ impl Velox {
 #[cfg(all(test, windows))]
 #[test]
 fn notification_follows_reordered_live_pane() {
-    let ctx = Context::default();
+    let ctx = test_context();
     let mut app = Velox::empty(Settings::parse("profile=CMD"));
     let cmd = app.default_profile();
     app.profiles[cmd].args = &["/d"];

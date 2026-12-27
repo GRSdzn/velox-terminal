@@ -3,11 +3,13 @@ use super::*;
 use crate::ui::{badge, box_at, icon, label, mix, tool, Icon};
 use egui::{Id, StrokeKind};
 
+mod colors;
 mod customization;
 mod launcher;
 mod library;
 mod preferences;
 mod update_page;
+pub(super) use colors::Swatch;
 use customization::choices;
 
 fn row(ui: &mut Ui, height: f32) -> Rect {
@@ -44,8 +46,9 @@ fn caption(ui: &mut Ui, text: &str, t: Theme) {
     );
 }
 
-fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, selected: bool, t: Theme) -> bool {
-    let style = Theme::new(index);
+fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, settings: &Settings, t: Theme) -> bool {
+    let style = Theme::interface(index, settings.interface[index]);
+    let selected = settings.theme == index;
     let hit = ui
         .interact(r, ui.id().with(("scheme", index)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -53,7 +56,7 @@ fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, selected: bool, t: The
     let hover = t.hover(&hit);
     p.rect_filled(r, 8., mix(style.base, style.active, hover * 0.4));
     let frame = if selected {
-        style.accent
+        style.accent_text
     } else {
         mix(t.line(), t.muted, hover)
     };
@@ -86,7 +89,7 @@ fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, selected: bool, t: The
             p,
             Icon::Check,
             r.right_top() + vec2(-15., 16.),
-            style.accent,
+            style.accent_text,
         );
     }
     hit.clicked()
@@ -302,7 +305,12 @@ impl Velox {
                             t.text,
                         );
                         if i == self.current {
-                            icon(p, Icon::Check, r.right_center() - vec2(17., 0.), t.accent);
+                            icon(
+                                p,
+                                Icon::Check,
+                                r.right_center() - vec2(17., 0.),
+                                t.accent_text,
+                            );
                         }
                         if hit.clicked() {
                             select = Some(i);
@@ -412,7 +420,7 @@ impl Velox {
                 Align2::CENTER_CENTER,
                 glyph,
                 14.,
-                if *on { t.accent } else { t.muted },
+                if *on { t.accent_text } else { t.muted },
             );
         }
         if active {
@@ -494,7 +502,7 @@ impl Velox {
                 Align2::CENTER_CENTER,
                 name,
                 13.5,
-                if i == 1 { t.panel } else { t.text },
+                if i == 1 { t.on_accent() } else { t.text },
             );
             if resp.clicked() {
                 if i == 1 {

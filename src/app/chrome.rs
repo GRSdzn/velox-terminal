@@ -6,6 +6,10 @@ use egui::{CursorIcon, Id, ResizeDirection as Edge, ViewportCommand as Win};
 pub(super) const HEADER: f32 = 48.;
 pub(super) const FOOTER: f32 = 30.;
 
+pub(super) fn sidebar_width(screen: Rect) -> f32 {
+    (screen.width() * 0.22).clamp(142., 215.)
+}
+
 fn maximized(ctx: &Context) -> bool {
     ctx.input(|i| {
         i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
@@ -95,6 +99,25 @@ enum TabAction {
     Menu,
 }
 
+// The strip over an expanded window's tab belongs to the tab, including
+// directly above the close button and group picker. Keep those controls small.
+fn tab_hit(
+    ui: &Ui,
+    id: Id,
+    tab: Rect,
+    body: Rect,
+    edge: Option<f32>,
+    sense: Sense,
+) -> egui::Response {
+    let hit = ui.interact(body, id, sense);
+    if let Some(top) = edge {
+        let strip = Rect::from_min_max(pos2(tab.left(), top), tab.right_top());
+        hit | ui.interact(strip, id.with("top-edge"), sense)
+    } else {
+        hit
+    }
+}
+
 // egui's context menus are separate from Memory::any_popup_open. Remember only
 // the last pass so removing a tab cannot leave keyboard input blocked.
 pub(super) fn context_menu(hit: &egui::Response, contents: impl FnOnce(&mut Ui)) {
@@ -154,7 +177,7 @@ fn members(
             p.circle_filled(
                 pos2(r.left() + 18., r.center().y),
                 3.,
-                if on { tint } else { t.accent },
+                if on { tint } else { t.accent_text },
             );
         }
         let name = format!("{}  {}", member + 1, pane.label());
@@ -253,12 +276,11 @@ impl Velox {
             });
     }
 
-    fn settings_tab(&mut self, ui: &Ui, r: Rect, t: Theme) {
+    fn settings_tab(&mut self, ui: &Ui, r: Rect, edge: Option<f32>, t: Theme) {
         let selected = self.panel == Some(Panel::Settings);
         let id = ui.id().with("prefs-tab");
         let body = box_at(r.left(), r.top(), r.width() - 28., r.height());
-        let hit = ui
-            .interact(body, id, Sense::click())
+        let hit = tab_hit(ui, id, r, body, edge, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let amount = t.fade(ui.ctx(), id.with("on"), selected, 0.1);
         let p = ui.painter();
@@ -267,7 +289,7 @@ impl Velox {
             8.,
             t.active.gamma_multiply(amount.max(t.hover(&hit) * 0.45)),
         );
-        let ink = mix(t.muted, t.accent, amount);
+        let ink = mix(t.muted, t.accent_text, amount);
         icon(p, Icon::Gear, r.left_center() + vec2(17., 0.), ink);
         if r.width() >= 108. {
             label(
@@ -318,7 +340,14 @@ impl Velox {
         }
     }
 
-    fn tab_button(&mut self, ui: &Ui, i: usize, r: Rect, t: Theme) -> Option<(usize, TabAction)> {
+    fn tab_button(
+        &mut self,
+        ui: &Ui,
+        i: usize,
+        r: Rect,
+        edge: Option<f32>,
+        t: Theme,
+    ) -> Option<(usize, TabAction)> {
         let tab = &self.tabs[i];
         let id = ui.id().with(("tab", tab.id));
         let compact = tab.group() && self.settings.tab_style == 1;
@@ -329,11 +358,10 @@ impl Velox {
             r.width() - 28. - picker,
             r.height(),
         );
-        let hit = ui
-            .interact(body, id, Sense::click_and_drag())
+        let hit = tab_hit(ui, id, r, body, edge, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
         if ui.is_rect_visible(r) {
-            self.drag.slots.push((tab.id, r));
+            self.drag.slots.push((tab.id, r, edge.unwrap_or(r.top())));
         }
         if hit.drag_started_by(egui::PointerButton::Primary) {
             self.drag.source = Some(Source {
@@ -447,7 +475,7 @@ impl Velox {
             let color = match unread.1.session.last {
                 Some(done) if done.code.is_some_and(|c| c != 0) => C::LIGHT_RED,
                 Some(_) => C::from_rgb(112, 222, 157),
-                None => t.accent,
+                None => t.accent_text,
             };
             p.circle_filled(space.right_center() - vec2(6., 0.), 3., color);
             space.max.x -= 15.;
@@ -577,7 +605,7 @@ impl Velox {
                         }
                         r.min.x += 22.;
                     }
-                    if let Some(ev) = self.tab_button(ui, i, r, t) {
+                    if let Some(ev) = self.tab_button(ui, i, r, None, t) {
                         action = Some(ev);
                     }
                     let tab = &self.tabs[i];
@@ -597,6 +625,7 @@ impl Velox {
 
     pub(super) fn header(&mut self, ui: &mut Ui, ctx: &Context, t: Theme) {
         let r = ui.max_rect();
+        let edge = maximized(ctx).then_some(r.top());
         let mid = r.center().y;
         let mut right = window_buttons(ui, t) - 7.;
         let p = ui.painter();
@@ -695,7 +724,7 @@ impl Velox {
             let mut action = None;
             for i in first..first + count {
                 if let Some(event) =
-                    self.tab_button(ui, i, box_at(x, mid - 17., width - 4., 34.), t)
+                    self.tab_button(ui, i, box_at(x, mid - 17., width - 4., 34.), edge, t)
                 {
                     action = Some(event);
                 }
@@ -708,13 +737,13 @@ impl Velox {
         if side && self.panel == Some(Panel::Settings) && !self.tabs.is_empty() {
             let width = (right - x - prefs_width - 104.).clamp(100., 150.);
             let rect = box_at(x, mid - 17., width, 34.);
-            if let Some((idx, action)) = self.tab_button(ui, self.current, rect, t) {
+            if let Some((idx, action)) = self.tab_button(ui, self.current, rect, edge, t) {
                 self.tab_action(ctx, idx, action);
             }
             x += width + 4.;
         }
         if prefs_width > 0. {
-            self.settings_tab(ui, box_at(x, mid - 17., prefs_width - 4., 34.), t);
+            self.settings_tab(ui, box_at(x, mid - 17., prefs_width - 4., 34.), edge, t);
             x += prefs_width;
         }
         if tool(
@@ -784,7 +813,7 @@ impl Velox {
                 Align2::LEFT_CENTER,
                 crate::i18n::tr("Opening workspace…"),
                 12.,
-                t.accent,
+                t.accent_text,
             );
             return;
         }
@@ -820,7 +849,7 @@ impl Velox {
         };
         let s = &tab.pane().session;
         let alive = s.status.lock().unwrap().is_none();
-        let color = if alive { t.accent } else { t.muted };
+        let color = if alive { t.accent_text } else { t.muted };
         p.circle_filled(pos2(18., y), 6., color.gamma_multiply(0.10));
         p.circle_filled(pos2(18., y), 3., color);
         let name = if alive {
@@ -874,7 +903,7 @@ impl Velox {
             let ink = if last.code.is_some_and(|c| c != 0) {
                 C::LIGHT_RED
             } else {
-                t.accent
+                t.accent_text
             };
             let width = p
                 .layout_no_wrap(text.clone(), FontId::proportional(12.), ink)
@@ -913,13 +942,13 @@ impl Velox {
                 let text = p.layout(
                     info.clone(),
                     FontId::proportional(12.),
-                    t.accent,
+                    t.accent_text,
                     f32::INFINITY,
                 );
                 p.with_clip_rect(rect).galley(
                     rect.left_center() - vec2(0., text.size().y * 0.5),
                     text,
-                    t.accent,
+                    t.accent_text,
                 );
                 ui.interact(rect, ui.id().with("project"), Sense::hover())
                     .on_hover_text(info);
@@ -944,7 +973,7 @@ impl Velox {
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let c = mix(t.muted, t.accent, t.hover(&zoom));
+        let c = mix(t.muted, t.accent_text, t.hover(&zoom));
         icon(p, Icon::Text, pos2(x - 94., y), c);
         label(
             p,

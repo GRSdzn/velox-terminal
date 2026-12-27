@@ -8,6 +8,9 @@ use crate::{
 };
 use workspace::{Drag, Layout, Source};
 mod chrome;
+mod geometry;
+#[cfg(test)]
+mod interaction_tests;
 mod panels;
 
 use crate::{
@@ -97,7 +100,7 @@ pub struct Velox {
     page: Page,
     capture: Option<Action>,
     key_error: String,
-    swatch: usize,
+    swatch: panels::Swatch,
     hex: String,
     previous: Option<u64>,
     drag: Drag,
@@ -134,7 +137,9 @@ impl Velox {
             }
         }
         install_fonts(ctx, custom);
-        app.start(ctx, folder_launch);
+        // The first pass has the real DPI, font metrics and client area. Some
+        // console applications read the size only once, as soon as they start.
+        app.spaces.defer_start(folder_launch);
         app
     }
 
@@ -155,7 +160,7 @@ impl Velox {
             page: Page::Style,
             capture: None,
             key_error: String::new(),
-            swatch: palette::TEXT,
+            swatch: panels::Swatch::Terminal(palette::BACKGROUND),
             hex: String::new(),
             previous: None,
             drag: Drag::default(),
@@ -186,7 +191,7 @@ impl Velox {
         tab.panes.get_mut(tab.focus)
     }
 
-    fn open(&mut self, ctx: &Context, index: usize, split: Option<bool>) {
+    fn open(&mut self, ctx: &Context, index: usize, split: Option<Layout>) {
         self.panel = None;
         let Some(profile) = self.profiles.get(index).cloned() else {
             self.error = Some(crate::i18n::tr("No Windows shells found").into());
@@ -196,28 +201,30 @@ impl Velox {
             .active()
             .and_then(|p| p.session.directory.clone())
             .filter(|dir| crate::project::local(dir) && dir.is_dir());
+        let viewport = self.launch_viewport(ctx);
+        let size = match (split, self.tabs.get(self.current)) {
+            (Some(mode), Some(tab)) => {
+                let i = tab.panes.len();
+                viewport.size(mode, i + 1, i, 0.5)
+            }
+            _ => viewport.size(Layout::Stack, 1, 0, 0.5),
+        };
         let result = if directory.is_some() {
-            Session::open_in(profile, ctx, (30, 110), directory)
+            Session::open_in(profile, ctx, size, directory)
         } else {
-            Session::open(profile, ctx, (30, 110))
+            Session::open(profile, ctx, size)
         };
         match result {
             Ok(session) => {
                 self.error = None;
                 let pane = Pane::new(session);
-                if let Some(stacked) = split {
-                    if let Some(tab) = self.tabs.get_mut(self.current) {
-                        tab.zoomed = false;
-                        tab.panes.push(pane);
-                        tab.mode = if stacked {
-                            Layout::Rows
-                        } else {
-                            Layout::Columns
-                        };
-                        tab.focus = tab.panes.len() - 1;
-                        tab.ratio = 0.5;
-                        return;
-                    }
+                if let (Some(mode), Some(tab)) = (split, self.tabs.get_mut(self.current)) {
+                    tab.zoomed = false;
+                    tab.panes.push(pane);
+                    tab.mode = mode;
+                    tab.focus = tab.panes.len() - 1;
+                    tab.ratio = 0.5;
+                    return;
                 }
                 self.previous = self.tabs.get(self.current).map(|t| t.id);
                 self.current = self.tabs.len();
@@ -244,7 +251,12 @@ impl Velox {
             .iter()
             .position(|p| p.name == name)
             .unwrap_or(0);
-        self.open(ctx, index, Some(stacked));
+        let mode = if stacked {
+            Layout::Rows
+        } else {
+            Layout::Columns
+        };
+        self.open(ctx, index, Some(mode));
     }
 
     fn close(&mut self, ctx: &Context, index: usize, only_pane: bool) {
@@ -393,13 +405,8 @@ impl Velox {
             self.search.reset();
         }
         self.drag.slots.clear();
-        let mut theme = Theme::animated(ctx, self.settings.theme, self.settings.motion);
+        let theme = Theme::animated(ctx, &self.settings);
         let colors = self.settings.colors.colors();
-        if self.settings.colors.overrides[self.settings.colors.preset][palette::ACCENT].is_some()
-            || self.settings.colors.preset != self.settings.theme
-        {
-            theme.accent = colors[palette::ACCENT];
-        }
         ctx.style_mut(|style| {
             let widgets = &mut style.visuals.widgets;
             for state in [
@@ -419,10 +426,16 @@ impl Velox {
             style.visuals.widgets.hovered.bg_fill =
                 crate::ui::mix(theme.active, theme.accent, 0.22);
             style.visuals.widgets.active.bg_fill = theme.accent;
+            style.visuals.widgets.hovered.fg_stroke.color = theme.text;
+            style.visuals.widgets.active.fg_stroke.color = theme.on_accent();
+            style.visuals.widgets.open.fg_stroke.color = theme.text;
             style.visuals.widgets.noninteractive.fg_stroke.color = theme.text;
+            style.visuals.widgets.inactive.weak_bg_fill = theme.active;
+            style.visuals.widgets.hovered.weak_bg_fill = style.visuals.widgets.hovered.bg_fill;
+            style.visuals.widgets.active.weak_bg_fill = theme.accent;
             style.visuals.window_stroke = Stroke::new(1_f32, theme.line());
             style.visuals.selection.bg_fill = crate::ui::mix(theme.base, theme.accent, 0.35);
-            style.visuals.selection.stroke = Stroke::new(1_f32, theme.accent);
+            style.visuals.selection.stroke = Stroke::new(1_f32, theme.accent_text);
             style.animation_time = if theme.motion { 0.12 } else { 0. };
         });
         let locked = matches!(self.panel, Some(Panel::Paste | Panel::CloseGroup));
@@ -458,7 +471,7 @@ impl Velox {
                 });
             if self.settings.tab_style == 2 && self.panel != Some(Panel::Settings) {
                 egui::SidePanel::left("sidebar")
-                    .exact_width((screen.width() * 0.22).clamp(142., 215.))
+                    .exact_width(chrome::sidebar_width(screen))
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(frame)
@@ -654,6 +667,18 @@ fn install_fonts(ctx: &Context, custom: Option<Vec<u8>>) {
 }
 
 #[cfg(test)]
+fn test_context() -> Context {
+    let ctx = Context::default();
+    // Headless tests can open sessions before their first rendered frame.
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 620.))),
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |_| {});
+    ctx
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use egui::{Modifiers, PointerButton, Pos2, RawInput};
@@ -692,7 +717,7 @@ mod tests {
     #[cfg(windows)]
     fn drag_preserves_live_sessions_and_group_close_is_confirmed() {
         use std::sync::Arc;
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse(""));
         let cmd = app.profiles.iter().position(|p| p.name == "CMD").unwrap();
         app.profiles[cmd].args = &["/d"];
@@ -777,7 +802,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn group_layouts_preserve_tabs_and_custom_titles() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse(""));
         let cmd = app.profiles.iter().position(|p| p.name == "CMD").unwrap();
         app.profiles[cmd].args = &["/d"];
@@ -817,7 +842,7 @@ mod tests {
 
     #[test]
     fn interactive_hint_accepts_without_enter() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse("profile=CMD\nhints=true"));
         let id = app.default_profile();
         app.profiles[id].args = &["/d"];
@@ -962,11 +987,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn splits_inherit_directory_and_reopen_without_disturbing_other_panes() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
         let id = app.default_profile();
         app.profiles[id].args = &["/d"];
-        app.start(&ctx, true);
+        app.spaces.defer_start(true);
         render(&ctx, &mut app, vec![]);
         let original = app.tabs[0].pane().session.parser.clone();
         let expected = std::env::current_dir().unwrap().join("src");
@@ -1014,7 +1039,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn explorer_drop_inserts_into_target_pane_without_executing() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
         let id = app.default_profile();
         app.profiles[id].args = &["/d"];
@@ -1086,7 +1111,7 @@ mod tests {
 
     #[test]
     fn settings_are_a_single_tab_and_focus_mode_preserves_sessions() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse("motion=false"));
         let cmd = app.profiles.iter().position(|p| p.name == "CMD").unwrap();
         app.profiles[cmd].args = &["/d"];
@@ -1129,7 +1154,7 @@ mod tests {
 
     #[test]
     fn context_menu_owns_keyboard_until_escape() {
-        let ctx = Context::default();
+        let ctx = test_context();
         let mut app = Velox::empty(Settings::parse("profile=CMD\nmotion=false"));
         let cmd = app.default_profile();
         app.profiles[cmd].args = &["/d"];

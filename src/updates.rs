@@ -175,25 +175,31 @@ pub fn current_notes() -> &'static str {
     // Only show a translation written for this version. New builds fall back
     // to the entry packaged from CHANGELOG.md until translations are ready.
     match (VERSION, crate::i18n::language()) {
-        ("0.3.1", 0) => concat!(
-            "## Проверка обновлений вручную\n",
-            "- В настройках можно узнать, какая версия опубликована на GitHub. ",
-            "При запуске проверка не выполняется.\n",
-            "- Сравните текущую версию с последним стабильным релизом и прочитайте описание изменений.\n",
-            "- Выберите установщик для Windows x64 или ZIP. Загрузка откроется в браузере.\n",
-            "- При обновлении установщик учитывает выбранный язык и настройку контекстного меню Проводника.\n",
-            "- Если GitHub ограничил запросы к API, Velox проверит страницу релиза ",
-            "и прочитает журнал изменений этой версии."
+        ("0.3.3", 0) => concat!(
+            "## Отдельные цвета терминала и Velox\n",
+            "- В настройках откройте «Цвета» и выберите «Фон терминала» или «Фон Velox». ",
+            "Используйте палитру, HEX или ползунки RGB. Сброс рядом с полем меняет только выбранный цвет.\n",
+            "- У терминала и интерфейса теперь свои акценты. Подписи и значки подстраиваются под светлый или тёмный фон Velox.\n",
+            "- Смена темы интерфейса сохраняет палитру терминала. Импорт и сброс палитры не меняют интерфейс. ",
+            "При экспорте настроек сохраняются оба набора цветов.\n",
+            "## Другие исправления с версии 0.3.1\n",
+            "- Исправлено исчезновение первого символа при вводе в консольных приложениях.\n",
+            "- Разделы настроек открываются без скачков ширины и случайной прокрутки при быстрых щелчках.\n",
+            "- В развёрнутом и полноэкранном окне вкладку можно выбрать или перетащить от верхнего края экрана. ",
+            "Щелчок над крестиком выбирает вкладку."
         ),
-        ("0.3.1", 2) => concat!(
-            "## Actualizaciones manuales\n",
-            "- Busca actualizaciones desde Ajustes. Velox no consulta GitHub al iniciarse.\n",
-            "- Compara la versión instalada con la última versión estable y lee las novedades.\n",
-            "- Elige el instalador para Windows x64 o el ZIP portátil. ",
-            "El navegador gestiona la descarga.\n",
-            "- Al actualizar, el instalador conserva el idioma y la opción del menú del Explorador.\n",
-            "- Si se alcanza el límite de la API de GitHub, Velox consulta la página de la ",
-            "versión y su registro de cambios."
+        ("0.3.3", 2) => concat!(
+            "## Colores independientes para el terminal y Velox\n",
+            "- En Ajustes → Colores, selecciona Fondo del terminal o Fondo de Velox. ",
+            "Usa el selector, escribe un valor hexadecimal o ajusta los canales RGB. Puedes restaurar cada color por separado.\n",
+            "- El terminal y la interfaz tienen acentos independientes. El texto y los iconos se adaptan al fondo claro u oscuro de Velox.\n",
+            "- Cambiar de tema conserva la paleta del terminal. Importar o restaurar una paleta mantiene el aspecto de la interfaz. ",
+            "Al exportar los ajustes se guardan ambos conjuntos de colores.\n",
+            "## Otras correcciones desde la versión 0.3.1\n",
+            "- Se corrigió la desaparición del primer carácter en aplicaciones de consola.\n",
+            "- Las secciones de ajustes se abren sin saltos de anchura ni desplazamientos al hacer clic rápidamente.\n",
+            "- En ventanas maximizadas y a pantalla completa, puedes seleccionar o arrastrar una pestaña desde el borde superior de la pantalla. ",
+            "Un clic por encima del botón de cierre selecciona la pestaña."
         ),
         _ => changelog(include_str!("../CHANGELOG.md"), VERSION).unwrap_or_default(),
     }
