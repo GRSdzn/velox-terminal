@@ -3,7 +3,7 @@ use crate::i18n::tr;
 
 impl Page {
     const ALL: [Self; 7] = [
-        Self::Style,
+        Self::General,
         Self::Text,
         Self::Colors,
         Self::Window,
@@ -14,14 +14,18 @@ impl Page {
 
     fn description(self) -> (&'static str, Icon, &'static [&'static str]) {
         match self {
-            Self::Style => (
-                "Appearance",
+            Self::General => (
+                "General",
                 Icon::Gear,
                 &[
-                    "Color scheme",
-                    "Interface theme",
                     "Language",
                     "Tab layout",
+                    "Accordion",
+                    "Open next to active tab",
+                    "Return to previous tab on close",
+                    "Delay grouping on drag",
+                    "Show terminal previews",
+                    "Cycle by recent use",
                     "Default profile",
                     "Smooth transitions",
                     "Export settings…",
@@ -44,26 +48,13 @@ impl Page {
             ),
             Self::Colors => (
                 "Colors",
-                Icon::Grid,
+                Icon::Palette,
                 &[
                     "Import palette from JSON…",
                     "ANSI · regular and bright colors",
-                    "Prompt path",
-                    "Selection",
-                    "Command",
-                    "Option",
-                    "Argument",
-                    "Operator",
-                    "Interface accent",
-                    "Terminal accent",
-                    "Terminal background",
-                    "Velox background",
-                    "Interface background",
-                    "Editor background",
-                    "Terminal palette",
+                    "Highlight prompt path",
                     "HEX",
                     "RGB",
-                    "Default text",
                 ],
             ),
             Self::Window => (
@@ -121,10 +112,11 @@ impl Page {
         std::iter::once(name)
             .chain(terms.iter().copied())
             .any(|s| contains(s, query) || contains(tr(s), query))
+            || (self == Page::Colors && Swatch::find(query).is_some())
     }
 }
 
-fn contains(label: &str, query: &str) -> bool {
+pub(super) fn contains(label: &str, query: &str) -> bool {
     let lower = label.to_lowercase();
     query.split_whitespace().all(|word| lower.contains(word))
 }
@@ -288,14 +280,17 @@ impl Velox {
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if hit.clicked() {
                 self.choose_section(section);
+                changed = true;
                 if !matching.contains(&section) {
                     self.settings_query.clear();
                     matching = Page::ALL.to_vec();
-                    changed = true;
                 }
             }
             (section, hit)
         });
+        if changed && self.page == Page::Colors && !self.settings_query.is_empty() {
+            self.swatch = Swatch::find(&query).unwrap_or(Swatch::Terminal(palette::BACKGROUND));
+        }
         for (section, hit) in items {
             let b = hit.rect;
             let (title, glyph, _) = section.description();
@@ -340,9 +335,15 @@ impl Velox {
         let available = r.width() - nav_width - 40.;
         let show_preview = matches!(
             self.page,
-            Page::Style | Page::Text | Page::Colors | Page::Window
+            Page::General | Page::Text | Page::Colors | Page::Window
         );
-        let preview_width = if show_preview && available >= 765. && r.height() >= 290. {
+        let preview_width = if self.page == Page::Colors {
+            if available >= 655. && r.height() >= 375. {
+                (available * 0.41).clamp(290., 428.)
+            } else {
+                0.
+            }
+        } else if show_preview && available >= 765. && r.height() >= 290. {
             (available * 0.38).clamp(280., 440.)
         } else {
             0.
@@ -359,6 +360,7 @@ impl Velox {
             t.text,
         );
         if matching.is_empty() {
+            colors::dismiss_picker(ui.ctx());
             label(
                 ui.painter(),
                 pos2(x + width / 2., heading + 50.),
@@ -368,6 +370,13 @@ impl Velox {
                 t.muted,
             );
             return;
+        }
+        if self.page == Page::Colors {
+            // Keep the scope visible when scrolling down to ANSI colors.
+            let w = (width - 82.).min(320.);
+            let scope = box_at(x + width - w, heading - 17., w, 34.);
+            let mut picker = ui.new_child(egui::UiBuilder::new().id_salt("scope").max_rect(scope));
+            changed |= self.color_scope(&mut picker, t);
         }
         let bounds = box_at(
             x,
@@ -382,6 +391,7 @@ impl Velox {
         );
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(self.page)
+            .animated(self.settings.motion)
             // A fast click on another control can otherwise move the whole
             // page by the distance the mouse travelled before the press.
             .drag_to_scroll(ui.input(|i| i.has_touch_screen()))
@@ -390,22 +400,23 @@ impl Velox {
             scroll = scroll.vertical_scroll_offset(0.);
         }
         let side_file = preview_width >= 300. && r.height() >= self.preview_height() + 201.;
-        let side_colors = preview_width > 0. && r.height() >= self.preview_height() + 266.;
+        let side_colors = self.page == Page::Colors && preview_width > 0.;
+        let compact_colors = self.page == Page::Colors && bounds.height() < 416.;
         scroll.show(&mut body, |ui| {
-            if show_preview && preview_width == 0. && self.page != Page::Window {
+            if preview_width == 0. && self.page == Page::Text {
                 let r = row(ui, self.preview_height());
                 self.preview(ui, r.shrink2(vec2(1., 4.)), t);
                 ui.add_space(6.);
             }
             match self.page {
-                Page::Style => {
-                    self.appearance_ui(ui, t);
+                Page::General => {
+                    self.general_ui(ui, t);
                     if !side_file {
                         self.preferences_file(ui, t);
                     }
                 }
                 Page::Window => self.window_ui(ui, t),
-                Page::Colors => self.palette_ui(ui, t, side_colors),
+                Page::Colors => self.palette_ui(ui, t, side_colors, compact_colors),
                 Page::Text => self.typography_ui(ui, t),
                 Page::Input => self.terminal_ui(ui, t),
                 Page::Keys => self.bindings_ui(ui, t),
@@ -417,17 +428,27 @@ impl Velox {
                 x + width + 28.,
                 heading + 28.,
                 preview_width,
-                self.preview_height().min(r.bottom() - heading - 40.),
+                if compact_colors {
+                    124.
+                } else {
+                    self.preview_height().min(r.bottom() - heading - 40.)
+                },
             );
             label(
                 ui.painter(),
                 rect.left_top() + vec2(4., -25.),
                 Align2::LEFT_CENTER,
-                tr("Preview"),
+                if side_colors {
+                    tr("Click a color to edit it")
+                } else {
+                    tr("Preview")
+                },
                 13.,
                 t.muted,
             );
-            if !self.window.alpha_unavailable
+            if self.page != Page::General
+                && !(side_colors && self.swatch.interface())
+                && !self.window.alpha_unavailable
                 && (self.settings.transparency > 0 || self.settings.separate_inactive)
             {
                 // Leave the native framebuffer clear behind the sample so the
@@ -449,17 +470,16 @@ impl Velox {
                 );
             }
             self.preview(ui, rect, t);
-            if (self.page == Page::Style && side_file) || (self.page == Page::Colors && side_colors)
-            {
+            if (self.page == Page::General && side_file) || side_colors {
                 let area = box_at(
                     rect.left(),
-                    rect.bottom() + 16.,
+                    rect.bottom() + if compact_colors { 8. } else { 16. },
                     rect.width(),
                     r.bottom() - rect.bottom() - 24.,
                 );
                 let mut side = ui.new_child(egui::UiBuilder::new().max_rect(area));
                 if self.page == Page::Colors {
-                    self.color_editor(&mut side, t);
+                    self.color_editor(&mut side, t, compact_colors);
                 } else {
                     self.preferences_file(&mut side, t);
                 }
@@ -467,11 +487,21 @@ impl Velox {
         }
     }
 
-    fn preview_height(&self) -> f32 {
-        (self.settings.font + self.settings.spacing as f32 + 3.) * 4. + 72.
+    pub(super) fn preview_height(&self) -> f32 {
+        match self.page {
+            Page::Colors => 158.,
+            Page::General => 166.,
+            _ => (self.settings.font + self.settings.spacing as f32 + 3.) * 4. + 72.,
+        }
     }
 
-    fn preview(&self, ui: &Ui, r: Rect, t: Theme) {
+    fn preview(&mut self, ui: &Ui, r: Rect, t: Theme) {
+        if self.page == Page::Colors {
+            return self.colors_preview(ui, r, t);
+        }
+        if self.page == Page::General {
+            return self.layout_preview(ui, r, t);
+        }
         let colors = self.settings.colors.colors();
         let p = ui.painter_at(r);
         p.rect_filled(
@@ -659,7 +689,111 @@ impl Velox {
         }
     }
 
-    fn theme_tiles(&mut self, ui: &mut Ui, t: Theme) -> bool {
+    fn layout_preview(&self, ui: &Ui, r: Rect, t: Theme) {
+        let p = ui.painter_at(r);
+        let colors = self.settings.colors.colors();
+        let side = self.settings.tab_style == 2;
+        let two = self.settings.tab_style == 0;
+        p.rect_filled(r, 10., t.panel);
+        p.rect_stroke(r, 10., Stroke::new(1_f32, t.line()), StrokeKind::Inside);
+        let area = r.shrink(7.);
+        let left = area.left();
+        let top = area.top();
+        let tab = |x: f32, y: f32, w: f32, title: &str, active: bool| {
+            let b = box_at(left + x, top + y, w, 23.);
+            if active {
+                p.rect_filled(b, 5., mix(t.active, t.accent, 0.07));
+                p.rect_filled(
+                    box_at(b.center().x - 9., b.bottom() - 2., 18., 2.),
+                    1.,
+                    t.accent_text,
+                );
+            }
+            label(
+                &p,
+                b.center(),
+                Align2::CENTER_CENTER,
+                title,
+                11.5,
+                if active { t.text } else { t.muted },
+            );
+        };
+        if side {
+            let offset = if self.settings.sidebar_right {
+                area.width() - 94.
+            } else {
+                0.
+            };
+            tab(offset, 29., 91., "PowerShell", false);
+            tab(offset, 55., 91., "2   Dev", true);
+            tab(offset + 14., 81., 74., "API", true);
+            tab(offset + 14., 107., 74., "client", false);
+            p.vline(
+                left + offset + 9.,
+                top + 81. ..=top + 130.,
+                Stroke::new(1_f32, t.accent),
+            );
+        } else if self.settings.tab_style == 3 {
+            p.rect_stroke(
+                box_at(left, top, 171., 24.),
+                5.,
+                Stroke::new(1_f32, t.accent),
+                StrokeKind::Inside,
+            );
+            tab(0., 0., 57., "Dev", false);
+            tab(58., 0., 49., "API", true);
+            tab(108., 0., 63., "client", false);
+        } else {
+            tab(0., 0., 86., "PowerShell", false);
+            tab(89., 0., 78., "2   Dev", true);
+            if two {
+                tab(0., 27., 65., "API", true);
+                tab(69., 27., 65., "client", false);
+            } else {
+                icon(&p, Icon::Down, pos2(left + 155., top + 12.), t.muted);
+            }
+        }
+        icon(
+            &p,
+            Icon::Plus,
+            pos2(left + if side { 14. } else { 184. }, top + 11.),
+            t.muted,
+        );
+        icon(&p, Icon::More, pos2(area.right() - 36., top + 11.), t.muted);
+        icon(&p, Icon::Gear, pos2(area.right() - 12., top + 11.), t.muted);
+        let view = area
+            .with_min_x(
+                left + if side && !self.settings.sidebar_right {
+                    97.
+                } else {
+                    0.
+                },
+            )
+            .with_max_x(
+                area.right()
+                    - if side && self.settings.sidebar_right {
+                        97.
+                    } else {
+                        0.
+                    },
+            )
+            .with_min_y(top + if two { 56. } else { 29. });
+        p.rect_filled(view, 6., colors[palette::BACKGROUND]);
+        let prompt = p.text(
+            view.min + vec2(12., 9.),
+            Align2::LEFT_TOP,
+            r"PS D:\dev>",
+            FontId::monospace(13.),
+            colors[palette::PROMPT],
+        );
+        p.rect_filled(
+            box_at(prompt.right() + 7., prompt.top(), 2., prompt.height()),
+            1.,
+            colors[palette::CURSOR],
+        );
+    }
+
+    pub(super) fn theme_tiles(&mut self, ui: &mut Ui, t: Theme) -> bool {
         let mut dirty = false;
         let tiles = row(ui, 68.);
         let tile = (tiles.width() - 16.) / 3.;
@@ -756,8 +890,7 @@ impl Velox {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(&mut body, |ui| {
-                let mut dirty = self.theme_tiles(ui, t);
-                dirty |= self.font_size_ui(ui, t);
+                let mut dirty = self.font_size_ui(ui, t);
                 dirty |= customization::slider(
                     ui,
                     t,
@@ -780,10 +913,16 @@ impl Velox {
                 );
                 ui.add_space(8.);
                 let rect = row(ui, 34.);
-                if customization::button(ui, rect, tr("All settings"), t, true) {
-                    self.choose_section(Page::Style);
-                    self.settings_query.clear();
-                    self.toggle(Panel::Settings);
+                let mid = rect.center().x;
+                for (b, title, page) in [
+                    (rect.with_max_x(mid - 4.), "Colors", Page::Colors),
+                    (rect.with_min_x(mid + 4.), "All settings", Page::General),
+                ] {
+                    if customization::button(ui, b, tr(title), t, page == Page::General) {
+                        self.choose_section(page);
+                        self.settings_query.clear();
+                        self.toggle(Panel::Settings);
+                    }
                 }
                 if dirty {
                     self.save_soon(ui.ctx());
@@ -791,7 +930,7 @@ impl Velox {
             });
     }
 
-    fn appearance_ui(&mut self, ui: &mut Ui, t: Theme) {
+    fn general_ui(&mut self, ui: &mut Ui, t: Theme) {
         let mut dirty = false;
         caption(ui, crate::i18n::tr("Language"), t);
         let mut language = crate::i18n::language();
@@ -813,9 +952,7 @@ impl Velox {
             dirty = true;
             ui.ctx().request_repaint();
         }
-        caption(ui, tr("Interface theme"), t);
-        dirty |= self.theme_tiles(ui, t);
-        ui.add_space(8.);
+        ui.add_space(6.);
         caption(ui, crate::i18n::tr("Tab layout"), t);
         dirty |= choices(
             ui,
@@ -824,16 +961,51 @@ impl Velox {
             &[
                 crate::i18n::tr("Two levels"),
                 crate::i18n::tr("Compact"),
-                crate::i18n::tr("Left"),
+                tr("Vertical"),
+                tr("Accordion"),
             ],
             &mut self.settings.tab_style,
         );
+        ui.add_space(6.);
+        if self.settings.tab_style == 2 {
+            let mut side = usize::from(self.settings.sidebar_right);
+            if choices(
+                ui,
+                t,
+                "sidebar-position",
+                &[tr("Left"), tr("Right")],
+                &mut side,
+            ) {
+                self.settings.sidebar_right = side == 1;
+                dirty = true;
+            }
+        }
+        let hint = [
+            "Group members appear in a second row.",
+            "Click the number on a group to see its tabs.",
+            "Drag the sidebar edge to resize. Double-click to reset.",
+            "The active group expands in the tab bar. Click its number to keep it open.",
+        ][self.settings.tab_style];
+        ui.label(egui::RichText::new(tr(hint)).size(12.5).color(t.muted));
+        ui.add_space(5.);
         dirty |= customization::switch(
             ui,
             t,
             crate::i18n::tr("Smooth transitions"),
             &mut self.settings.motion,
         );
+        for (name, value) in [
+            ("Open next to active tab", &mut self.settings.open_beside),
+            (
+                "Return to previous tab on close",
+                &mut self.settings.return_previous,
+            ),
+            ("Delay grouping on drag", &mut self.settings.stack_delay),
+            ("Show terminal previews", &mut self.settings.tab_previews),
+            ("Cycle by recent use", &mut self.settings.recent_order),
+        ] {
+            dirty |= customization::switch(ui, t, tr(name), value);
+        }
         ui.add_space(9.);
         let at = ui.cursor().min;
         ui.painter().hline(

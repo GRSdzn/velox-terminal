@@ -110,6 +110,13 @@ pub struct Settings {
     pub colors: Palette,
     pub interface: [InterfaceColors; 3],
     pub tab_style: usize,
+    pub sidebar_right: bool,
+    pub sidebar_width: u16,
+    pub open_beside: bool,
+    pub return_previous: bool,
+    pub stack_delay: bool,
+    pub tab_previews: bool,
+    pub recent_order: bool,
     pub face: usize,
     pub cursor: usize,
     pub spacing: usize,
@@ -251,6 +258,13 @@ impl Settings {
             colors: Palette::default(),
             interface: Default::default(),
             tab_style: 0,
+            sidebar_right: false,
+            sidebar_width: 0,
+            open_beside: false,
+            return_previous: false,
+            stack_delay: false,
+            tab_previews: false,
+            recent_order: false,
             face: 0,
             cursor: 0,
             spacing: 3,
@@ -295,7 +309,16 @@ impl Settings {
                     "right_paste" => prefs.right_paste = value == "true",
                     "copy_selection" => prefs.copy_selection = value == "true",
                     "padding" => prefs.padding = value.parse::<u8>().unwrap_or(12).min(32),
-                    "tabs" => prefs.tab_style = value.parse::<usize>().unwrap_or(0).min(2),
+                    "sidebar_right" => prefs.sidebar_right = value == "true",
+                    "sidebar_width" => {
+                        prefs.sidebar_width = value.parse::<u16>().unwrap_or(0).min(420)
+                    }
+                    "tabs" => prefs.tab_style = value.parse::<usize>().unwrap_or(0).min(3),
+                    "open_beside" => prefs.open_beside = value == "true",
+                    "return_previous" => prefs.return_previous = value == "true",
+                    "stack_delay" => prefs.stack_delay = value == "true",
+                    "recent_order" => prefs.recent_order = value == "true",
+                    "tab_previews" => prefs.tab_previews = value == "true",
                     "face" => prefs.face = value.parse::<usize>().unwrap_or(0).min(2),
                     "cursor" => prefs.cursor = value.parse::<usize>().unwrap_or(0).min(2),
                     "spacing" => prefs.spacing = value.parse::<usize>().unwrap_or(3).min(10),
@@ -371,6 +394,14 @@ impl Settings {
         let mut result = format!(
             "font={}\ntheme={}\nprofile={}\nmotion={}\n",
             self.font, self.theme, self.profile, self.motion
+        );
+        result += &format!(
+            "sidebar_right={}\nsidebar_width={}\nrecent_order={}\n",
+            self.sidebar_right, self.sidebar_width, self.recent_order
+        );
+        result += &format!(
+            "open_beside={}\nreturn_previous={}\nstack_delay={}\ntab_previews={}\n",
+            self.open_beside, self.return_previous, self.stack_delay, self.tab_previews
         );
         result += &format!(
             "tabs={}\nface={}\ncursor={}\nspacing={}\ncolor_prompt={}\npalette={}\n",
@@ -569,6 +600,23 @@ fn window_settings_roundtrip_and_alpha() {
     assert_eq!(s.background(base, true).to_array(), [25, 40, 60, 128]);
     assert_eq!(s.background(base, false), Color32::TRANSPARENT);
     assert_eq!(Settings::parse("").background(base, true), base);
+}
+
+#[test]
+fn browser_preferences_roundtrip() {
+    let saved=Settings::parse("tabs=3\nreturn_previous=true\nopen_beside=true\nrecent_order=true\nsidebar_width=260\nsidebar_right=true\ntab_previews=true\nstack_delay=true");
+    let prefs = Settings::parse(&saved.serialize());
+    assert_eq!(prefs.tab_style, 3);
+    assert_eq!(prefs.sidebar_width, 260);
+    assert!(
+        prefs.return_previous
+            && prefs.open_beside
+            && prefs.recent_order
+            && prefs.sidebar_right
+            && prefs.tab_previews
+            && prefs.stack_delay
+    );
+    assert!(!Settings::parse("").tab_previews);
 }
 
 #[test]

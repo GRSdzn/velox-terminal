@@ -31,8 +31,9 @@ Install Velox or extract the ZIP to a writable folder and run `velox.exe`. Both 
 
 | Feature | How to use it |
 | --- | --- |
-| [**Tab groups**](docs/grid.png) | Switch between stacks, rows, columns and a grid with **Ctrl+Shift+G**. Keep tabs across the top or [move them to the left](docs/sidebar.png). |
-| [**Independent colors**](docs/colors-en.png) | Open **Settings → Colors** to change the terminal and Velox backgrounds separately. Choose a different accent for each, import [Aurora](themes/aurora.json) or edit the ANSI colors. |
+| [**Find a tab**](docs/tabs-en.png) | Press **Ctrl+Shift+A** and type a name, number or folder. Drag the Settings tab to keep it near the shells you use most. |
+| [**Tab groups**](docs/accordion-en.png) | Ctrl-click tabs to select them, then right-click to stack or [tile them](docs/grid.png). Choose a second row, compact indicators, an accordion or a [vertical sidebar](docs/sidebar.png). |
+| [**Independent colors**](docs/colors-en.png) | In **Settings → Colors**, choose **Terminal area** or **Velox interface**. Click an element in the live sample to edit its color, or import [Aurora](themes/aurora.json) for the terminal. |
 | [**Local completions**](docs/completions.png) | Enable suggestions with **Ctrl+Alt+H**. Type `git st` and press **Right** to complete `git status`. Suggestions use local data and keep no command history. |
 | [**Command output**](docs/workspace.png) | With suggestions enabled, follow the Git branch in the status bar. Copy the last command's output with **Ctrl+Alt+C** or search scrollback with **Ctrl+Shift+F**. |
 

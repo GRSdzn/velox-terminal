@@ -6,7 +6,7 @@
 
 Choose the **installer** for a Start menu shortcut and optional **Open with Velox** integration in File Explorer. Choose the **portable ZIP** to run `velox.exe` directly from a writable folder. Both builds run on Windows x64 with ConPTY and OpenGL. Rust is only required for development.
 
-The installer lets you choose English, Russian or Spanish and the installation directory. Change the UI language later under **Settings → Appearance**. The language of your shell and its output is controlled by the shell itself.
+The installer lets you choose English, Russian or Spanish and the installation directory. Change the UI language later under **Settings → General**. The language of your shell and its output is controlled by the shell itself.
 
 Start Velox in a particular folder from PowerShell with this command.
 
@@ -19,7 +19,11 @@ Start Velox in a particular folder from PowerShell with this command.
 | What you want to do | Default shortcut |
 | --- | --- |
 | Open a tab | `Ctrl+Shift+T` |
+| Open a tab in the current group | `Ctrl+Alt+N` |
+| Duplicate the tab or group in new shells | `Ctrl+Alt+D` |
+| Move a tab left or right | `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown` |
 | Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Find a tab by name, number or folder | `Ctrl+Shift+A` |
 | Find any action | `Ctrl+Shift+K` |
 | Save or reopen a workspace | `Ctrl+Shift+S` |
 | Reopen a closed pane or tab in a fresh shell | `Ctrl+Shift+R` |
@@ -41,6 +45,19 @@ Start Velox in a particular folder from PowerShell with this command.
 | Copy the last command's output | `Ctrl+Alt+C` |
 
 ## Arrange tabs and panes
+
+Click the [tab count](tabs-en.png) or press **Ctrl+Shift+A** to search open tabs by name, number or folder. Use the arrow keys to select a result and press **Enter** to switch. Scroll over the tab bar to cycle through tabs. Arrows next to the count appear when space allows and some tabs are hidden. With three or more shell tabs, Velox uses folder names to distinguish identical shell profiles in different directories. Your custom tab names always take priority.
+
+Open **…** for actions such as search, split and focus mode. Wider windows also show shortcuts in the status bar. Click the terminal dimensions there to pick a layout.
+
+In **Settings → General**, choose **Accordion** to expand the active group in the tab bar. Click the group count to keep it open when you switch away. Choose **Vertical** for a sidebar on either side. Drag its inner edge to resize it or double-click the edge to reset its width.
+
+![Expanded Atlas group](accordion-en.png)
+
+- Ctrl-click individual tabs or Shift-click a range, then drag the selection together or right-click to group, tile, pin or close it. Esc clears the selection. **Ctrl+Shift+G** lets you name and color a group. Drag a member to reorder it.
+- **Ctrl+Tab** and **Ctrl+Shift+A** reach individual sessions inside groups. **Shift + wheel** scrolls the horizontal strip without changing the active shell. General settings include cycling by recent use, opening next to the active tab, returning to the previous tab on close, a stacking delay and optional terminal previews. Leave previews off when sharing sensitive output.
+- Ctrl-drag a tab or group to the insertion line to place a copy there. **Ctrl+Alt+D** puts the copy next to the original.
+- Right-click to close tabs on either side or all other tabs. Bulk close skips pins and asks for confirmation. **Recently closed** keeps up to ten entries per window. Duplicate and restore launch fresh shells with the saved profiles and folders. Running processes and terminal history stay with the original shells.
 
 Drag a tab to the left, right, top or bottom edge of the terminal. The highlighted area shows where the pane will land. To split off a pane, drag its header into empty space in the tab bar. Drop one tab on another to create a stack.
 
@@ -74,18 +91,18 @@ Suggestions are off by default. Press **Ctrl+Alt+H** to turn them on. Type `git 
 
 With suggestions enabled, standard PowerShell and CMD prompts support project and branch detection. Git Bash and WSL support the built-in command dictionary. Custom prompts and wrapped commands may prevent suggestions. Press **Ctrl+Space** to [browse completions](completions.png). Filter the list, move with the arrow keys and press **Enter** to insert the selected text.
 
-| [Four-pane grid](grid.png) | [Appearance and language](appearance.png) |
+| [Four-pane grid](grid.png) | [General settings and language](appearance.png) |
 | --- | --- |
-| ![Four panes](grid.png) | ![Appearance settings](appearance.png) |
+| ![Four panes](grid.png) | ![General settings](appearance.png) |
 
 ## Make it yours
 
-Press **Ctrl+,** to open a settings tab. Switch to a shell with **Ctrl+Tab** and come back without losing your settings search. Use **Appearance** to export or import a JSON file with preferences, colors and shortcuts. The UI language, custom font path, global shortcut activation and session restoration stay local. Importing requires confirmation.
+Press **Ctrl+,** to open Settings at the end of the tab bar. Drag it to a new position, including in the sidebar. **Ctrl+1…9** follows the order in **Ctrl+Shift+A**. Closing Settings resets its position. Switch to a shell with **Ctrl+Tab** and come back without losing your settings search. Use **General** to export or import a JSON file with preferences, colors and shortcuts. The UI language, custom font path, global shortcut activation and session restoration stay local. Importing requires confirmation.
 
-In **Colors**, select **Terminal background** for the shell or **Velox background** for tabs, menus and settings. Click the color square to open the picker, paste a hex value such as `#201A31`, or use the RGB sliders. **Reset** affects only the selected color. Interface colors stay with their theme. Switching or resetting a terminal palette leaves them in place.
+In **Settings → Colors**, choose **Terminal area** for the shell or **Velox interface** for tabs, menus and controls. Click a command, the cursor or the background in the sample to select that color. The editor names the element and explains where the color appears. Pick a swatch, paste a hex value such as `#201A31` or change the RGB values. **Reset** affects only the selected color.
 
-![Terminal and Velox backgrounds with separate accents and a hex color editor](colors-en.png)
+![Interactive command line sample and terminal color editor](colors-en.png)
 
-The **Terminal accent** colors links and highlights. The **Interface accent** colors controls and selected items. The [quick appearance menu](quick.png) leaves the terminal visible. In **Colors**, edit the colors of commands, options, arguments and operators independently. The renderer preserves explicit shell colors. In **Terminal**, toggle the current line highlight, command separators and syntax highlighting. In **Font and cursor**, adjust cursor opacity and blinking. Disabling smooth transitions also stops the blink.
+Under **Terminal area**, **Links and highlights** controls links, search matches and the current line. **Interface accent** applies to buttons, switches and the active tab indicator. Changing a terminal palette preserves the interface theme and its colors. The [quick appearance menu](quick.png) leaves the terminal visible. In **Colors**, edit the colors of commands, options, arguments and operators independently. The renderer preserves explicit shell colors. In **Terminal**, toggle the current line highlight, command separators and syntax highlighting. In **Font and cursor**, adjust cursor opacity and blinking. Disabling smooth transitions also stops the blink.
 
-Import [Aurora](../themes/aurora.json) in **Settings → Colors**, choose a monospaced TTF or OTF font, or remap shortcuts. Adjust background transparency with **Ctrl+Shift+Wheel**. Blur depends on Windows composition settings. Preferences are stored in `velox.ini` and `velox.lang` beside the executable.
+Import [Aurora](../themes/aurora.json) in **Settings → Colors → Terminal area**, choose a monospaced TTF or OTF font, or remap shortcuts. Adjust background transparency with **Ctrl+Shift+Wheel**. Blur depends on Windows composition settings. Preferences are stored in `velox.ini` and `velox.lang` beside the executable.

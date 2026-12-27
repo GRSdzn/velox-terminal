@@ -1,13 +1,22 @@
+mod groups;
+use super::tabs::Item;
 use super::workspace::{pane_menu, PaneAction};
 use super::*;
+use crate::i18n::tr;
+use crate::ui::short_label;
 use crate::ui::{badge, box_at, icon, label, mix, tool, Icon};
 use egui::{CursorIcon, Id, ResizeDirection as Edge, ViewportCommand as Win};
+use groups::Cell;
 
 pub(super) const HEADER: f32 = 48.;
 pub(super) const FOOTER: f32 = 30.;
 
-pub(super) fn sidebar_width(screen: Rect) -> f32 {
-    (screen.width() * 0.22).clamp(142., 215.)
+pub(super) fn sidebar_width(screen: Rect, settings: &Settings) -> f32 {
+    if settings.sidebar_width == 0 {
+        (screen.width() * 0.22).clamp(142., 215.)
+    } else {
+        (settings.sidebar_width as f32).clamp(142., (screen.width() - 360.).clamp(142., 420.))
+    }
 }
 
 fn maximized(ctx: &Context) -> bool {
@@ -47,7 +56,12 @@ fn window_buttons(ui: &Ui, t: Theme) -> f32 {
             t.active
         };
         ui.painter().rect_filled(r, 0., mix(t.panel, fill, v));
-        icon(ui.painter(), symbol, r.center(), mix(t.muted, C::WHITE, v));
+        icon(
+            ui.painter(),
+            symbol,
+            r.center(),
+            mix(t.muted, if i == 0 { C::WHITE } else { t.text }, v),
+        );
         if hit.clicked() {
             ui.ctx().send_viewport_cmd(cmd);
         }
@@ -90,6 +104,11 @@ pub(super) fn resize_edges(ctx: &Context) {
 }
 
 enum TabAction {
+    Mark(bool, bool),
+    Batch(browser::Batch),
+    Restore(spaces::Snapshot),
+    Expand,
+    Ungroup,
     Member(PaneAction),
     Pin,
     Collapse,
@@ -116,6 +135,29 @@ fn tab_hit(
     } else {
         hit
     }
+}
+
+fn tab_surface(ui: &Ui, hit: &egui::Response, rect: Rect, selected: bool, t: Theme) -> f32 {
+    let active = t.fade(ui.ctx(), hit.id.with("active"), selected, 0.085);
+    let hover = t.hover(hit);
+    let p = ui.painter();
+    p.rect_filled(
+        rect,
+        8.,
+        mix(t.active, t.accent, 0.055 * active).gamma_multiply(active.max(hover * 0.52)),
+    );
+    if active > 0. {
+        p.rect_stroke(
+            rect,
+            8.,
+            Stroke::new(1_f32, t.line().gamma_multiply(active)),
+            egui::StrokeKind::Inside,
+        );
+        let marker =
+            Rect::from_center_size(rect.center_bottom() - vec2(0., 1.), vec2(28. * active, 2.));
+        p.rect_filled(marker, 1., t.accent_text.gamma_multiply(active));
+    }
+    active
 }
 
 // egui's context menus are separate from Memory::any_popup_open. Remember only
@@ -190,12 +232,16 @@ fn members(
             if on { tint } else { t.muted },
         );
         if !popup {
+            if ui.is_rect_visible(r) {
+                drag.members
+                    .push((tab.id, member, r.intersect(ui.clip_rect()), true));
+            }
             if let Some(choice) = pane_menu(&hit, member) {
                 action = Some(choice);
             }
         }
         if hit.drag_started_by(egui::PointerButton::Primary) {
-            drag.source = Some(Source {
+            drag.begin(Source {
                 tab: tab.id,
                 member: Some(member),
             });
@@ -276,54 +322,74 @@ impl Velox {
             });
     }
 
-    fn settings_tab(&mut self, ui: &Ui, r: Rect, edge: Option<f32>, t: Theme) {
+    fn settings_tab(&mut self, ui: &Ui, r: Rect, edge: Option<f32>, t: Theme) -> bool {
         let selected = self.panel == Some(Panel::Settings);
         let id = ui.id().with("prefs-tab");
-        let body = box_at(r.left(), r.top(), r.width() - 28., r.height());
-        let hit = tab_hit(ui, id, r, body, edge, Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let amount = t.fade(ui.ctx(), id.with("on"), selected, 0.1);
-        let p = ui.painter();
-        p.rect_filled(
-            r,
-            8.,
-            t.active.gamma_multiply(amount.max(t.hover(&hit) * 0.45)),
-        );
+        let close = selected || r.width() >= 126. || ui.rect_contains_pointer(r);
+        let body = r.with_max_x(r.right() - if close { 28. } else { 5. });
+        let hit = tab_hit(ui, id, r, body, edge, Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::Grab);
+        if ui.is_rect_visible(r) {
+            self.drag
+                .slots
+                .push((self.settings_slot(), r, edge.unwrap_or(r.top())));
+        }
+        if hit.drag_started_by(egui::PointerButton::Primary) {
+            self.drag.source = Some(workspace::DragSource::Settings);
+        }
+        let amount = tab_surface(ui, &hit, r, selected, t);
         let ink = mix(t.muted, t.accent_text, amount);
-        icon(p, Icon::Gear, r.left_center() + vec2(17., 0.), ink);
-        if r.width() >= 108. {
-            label(
-                &ui.painter_at(body),
-                r.left_center() + vec2(33., 0.),
-                Align2::LEFT_CENTER,
-                crate::i18n::tr("Settings"),
-                13.,
+        let show_label = body.width() >= 82.;
+        let glyph = if show_label {
+            r.left_center() + vec2(15., 0.)
+        } else {
+            body.center()
+        };
+        icon(ui.painter(), Icon::Gear, glyph, ink);
+        if show_label {
+            short_label(
+                ui,
+                body.with_min_x(r.left() + 28.),
+                tr("Settings"),
+                if body.width() < 101. { 12. } else { 13. },
                 mix(t.muted, t.text, amount),
             );
         }
-        if tool(
-            ui,
-            id.with("close"),
-            box_at(r.right() - 27., r.center().y - 12., 24., 24.),
-            Icon::Close,
-            crate::i18n::tr("Close   Esc"),
-            false,
-            t,
-        )
-        .clicked()
-            || hit.middle_clicked()
-        {
-            self.close_settings();
-        } else if hit.clicked() && !selected {
+        let closing = (close
+            && tool(
+                ui,
+                id.with("close"),
+                box_at(r.right() - 27., r.center().y - 12., 24., 24.),
+                Icon::Close,
+                tr("Close   Esc"),
+                false,
+                t,
+            )
+            .clicked())
+            || hit.middle_clicked();
+        if hit.clicked() && !selected && !closing {
             self.toggle(Panel::Settings);
         }
-        if r.width() < 108. {
-            hit.on_hover_text(self.settings.keys.tip(Action::Settings));
+        if self.drag.source.is_none() {
+            hit.on_hover_text(format!(
+                "{}\n{}",
+                self.settings.keys.tip(Action::Settings),
+                tr("Drag to move this tab")
+            ));
         }
+        closing
     }
 
     fn tab_action(&mut self, ctx: &Context, index: usize, action: TabAction) {
         match action {
+            TabAction::Mark(range, add) => self.mark_tab(index, range, add),
+            TabAction::Batch(batch) => self.batch(ctx, index, batch),
+            TabAction::Restore(snapshot) => self.launch_workspace(ctx, snapshot, true),
+            TabAction::Expand => self.tabs[index].expanded = !self.tabs[index].expanded,
+            TabAction::Ungroup => {
+                self.select(index);
+                self.ungroup();
+            }
             TabAction::Member(a) => self.pane_action(ctx, index, a),
             TabAction::Pin => self.pin_tab(index),
             TabAction::Collapse => self.tabs[index].collapsed = !self.tabs[index].collapsed,
@@ -351,37 +417,55 @@ impl Velox {
         let tab = &self.tabs[i];
         let id = ui.id().with(("tab", tab.id));
         let compact = tab.group() && self.settings.tab_style == 1;
-        let picker = if compact { 42. } else { 0. };
-        let body = box_at(
-            r.left() + picker,
-            r.top(),
-            r.width() - 28. - picker,
-            r.height(),
-        );
+        let accordion = tab.group() && self.settings.tab_style == 3;
+        let slot = self.shell_slot(i);
+        let selected = self.current == i && self.panel != Some(Panel::Settings);
+        let mini = tab.pinned && !tab.group() && r.width() < 60.;
+        let dense = r.width() < 126.;
+        let show_end = !mini
+            && (!dense
+                || tab.pinned
+                || (selected && (!tab.group() || r.width() >= 104.))
+                || ui.rect_contains_pointer(r));
+        let picker = if accordion {
+            30.
+        } else if compact {
+            if dense {
+                30.
+            } else {
+                42.
+            }
+        } else {
+            0.
+        };
+        let body = r
+            .with_min_x(r.left() + picker)
+            .with_max_x(r.right() - if show_end { 28. } else { 5. });
         let hit = tab_hit(ui, id, r, body, edge, Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
         if ui.is_rect_visible(r) {
-            self.drag.slots.push((tab.id, r, edge.unwrap_or(r.top())));
+            self.drag.slots.push((slot, r, edge.unwrap_or(r.top())));
         }
         if hit.drag_started_by(egui::PointerButton::Primary) {
-            self.drag.source = Some(Source {
+            self.drag.begin(Source {
                 tab: tab.id,
                 member: None,
             });
             self.panel = None;
         }
-        let active = t.fade(
-            ui.ctx(),
-            id.with("active"),
-            self.current == i && self.panel != Some(Panel::Settings),
-            0.13,
-        );
+        let active = tab_surface(ui, &hit, r, selected, t);
+        if self.strip.marked.contains(&tab.id) {
+            ui.painter()
+                .rect_filled(r, 8., t.accent.gamma_multiply(0.13));
+            ui.painter().rect_stroke(
+                r,
+                8.,
+                Stroke::new(1.5_f32, t.accent_text),
+                egui::StrokeKind::Inside,
+            );
+        }
         let hover = t.hover(&hit);
         let p = ui.painter();
-        if self.settings.tab_style == 2 {
-            p.rect_filled(r, 7., t.active.gamma_multiply(active * 0.78));
-        }
-        p.rect_filled(r, 7., t.active.gamma_multiply(hover * (1. - active) * 0.55));
         let text = mix(t.muted, t.text, active.max(0.65 * hover));
         let mid = r.center().y;
         let mut space = body;
@@ -389,6 +473,34 @@ impl Velox {
         if tab.group() {
             let tint = tab.tint(t);
             let n = tab.panes.len();
+            if accordion {
+                let expanded = selected || tab.expanded;
+                if expanded {
+                    p.hline(
+                        (r.left() + 4.)..=(r.right() + 1.),
+                        r.bottom() - 1.,
+                        Stroke::new(2_f32, tint),
+                    );
+                }
+                let lock = ui
+                    .interact(
+                        r.with_max_x(r.left() + picker),
+                        id.with("expand"),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(tr(if tab.expanded {
+                        "Auto collapse"
+                    } else {
+                        "Keep group open"
+                    }));
+                if lock.clicked() {
+                    action = Some(TabAction::Expand);
+                }
+                if tab.expanded {
+                    p.circle_filled(r.min + vec2(27., 7.), 3., tint);
+                }
+            }
             if compact {
                 let anchor = ui
                     .interact(
@@ -403,12 +515,14 @@ impl Velox {
                     ui.memory_mut(|m| m.toggle_popup(popup));
                     action = Some(TabAction::Select);
                 }
-                icon(
-                    p,
-                    Icon::Down,
-                    pos2(r.left() + 34., mid),
-                    mix(t.muted, tint, t.hover(&anchor)),
-                );
+                if !dense {
+                    icon(
+                        p,
+                        Icon::Down,
+                        pos2(r.left() + 34., mid),
+                        mix(t.muted, tint, t.hover(&anchor)),
+                    );
+                }
                 egui::popup_below_widget(
                     ui,
                     popup,
@@ -441,21 +555,64 @@ impl Velox {
                 12.,
                 tint,
             );
-            let dots = n.min(10);
-            let length = ((r.width() - 24.) / dots as f32).min(20.);
-            for j in 0..dots {
-                let segment = box_at(
-                    r.left() + 9. + j as f32 * length,
-                    r.bottom() - 3.,
-                    length - 2.,
-                    2.,
-                );
-                p.rect_filled(
-                    segment,
-                    1.,
-                    tint.gamma_multiply(if j == tab.focus * dots / n { 1. } else { 0.4 }),
-                );
+            if compact {
+                let width = (r.width() - 10.) / n as f32;
+                if width >= 5. {
+                    for (j, pane) in tab.panes.iter().enumerate() {
+                        let marker = box_at(r.left() + 5. + width * j as f32, r.top(), width, 7.);
+                        let segment = ui
+                            .interact(marker, id.with(("segment", j)), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(pane.label());
+                        p.rect_filled(
+                            marker.shrink2(vec2(1., 2.)),
+                            1.,
+                            tint.gamma_multiply(if j == tab.focus || segment.hovered() {
+                                1.
+                            } else {
+                                0.35
+                            }),
+                        );
+                        if segment.clicked() {
+                            action = Some(TabAction::Member(PaneAction::Focus(j)));
+                        }
+                    }
+                }
+            } else if !selected && !accordion {
+                let dots = n.min(10);
+                let length = ((r.width() - 24.) / dots as f32).min(20.);
+                for j in 0..dots {
+                    let segment = box_at(
+                        r.left() + 9. + j as f32 * length,
+                        r.bottom() - 3.,
+                        length - 2.,
+                        2.,
+                    );
+                    p.rect_filled(
+                        segment,
+                        1.,
+                        tint.gamma_multiply(if j == tab.focus * dots / n { 1. } else { 0.4 }),
+                    );
+                }
             }
+            if !compact && !accordion {
+                space.min.x += 32.;
+            }
+        } else if mini {
+            badge(p, r.center(), &tab.pane().session.profile, t.panel);
+            p.circle_filled(r.right_top() + vec2(-6., 6.), 2., t.accent_text);
+        } else if dense && show_end && r.width() < 113. {
+            space.min.x += 9.;
+        } else if dense {
+            label(
+                p,
+                r.left_center() + vec2(13., 0.),
+                Align2::CENTER_CENTER,
+                self.session_number(slot, 0),
+                11.5,
+                if selected { t.accent_text } else { t.muted },
+            );
+            space.min.x += 26.;
         } else {
             badge(
                 p,
@@ -463,11 +620,9 @@ impl Velox {
                 &tab.pane().session.profile,
                 t.panel,
             );
-        }
-        if !compact {
             space.min.x += 32.;
         }
-        let name = tab.title();
+        let name = self.tab_caption(i);
         if let Some(unread) = tab.panes.iter().enumerate().find(|(j, p)| {
             (i != self.current || *j != tab.focus || self.panel == Some(Panel::Settings))
                 && p.session.unread()
@@ -480,18 +635,9 @@ impl Velox {
             p.circle_filled(space.right_center() - vec2(6., 0.), 3., color);
             space.max.x -= 15.;
         }
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(13.), text);
-        job.wrap.max_width = space.width();
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = ui.fonts(|f| f.layout_job(job));
-        ui.painter_at(space).galley(
-            space.left_center() - vec2(0., galley.size().y * 0.5),
-            galley,
-            text,
-        );
-        use crate::i18n::tr;
+        if !mini {
+            short_label(ui, space, &name, if dense { 12.5 } else { 13. }, text);
+        }
         let close = if tab.group() {
             tr("Close group…")
         } else {
@@ -502,58 +648,70 @@ impl Velox {
         } else {
             tr("Pin tab")
         };
-        let end = tool(
-            ui,
-            id.with("close"),
-            box_at(r.right() - 27., mid - 12., 24., 24.),
-            if tab.pinned { Icon::Pin } else { Icon::Close },
-            if tab.pinned { pin } else { close },
-            tab.pinned,
-            t,
-        );
+        let end = show_end
+            && tool(
+                ui,
+                id.with("close"),
+                box_at(r.right() - 27., mid - 12., 24., 24.),
+                if tab.pinned { Icon::Pin } else { Icon::Close },
+                if tab.pinned { pin } else { close },
+                tab.pinned,
+                t,
+            )
+            .clicked();
         context_menu(&hit, |ui| {
-            ui.set_min_width(196.);
-            if ui.button(pin).clicked() {
-                action = Some(TabAction::Pin);
-            }
-            if ui.button(tr("Groups and layouts")).clicked() {
-                action = Some(TabAction::Menu);
-            }
-            ui.separator();
-            for run in [Action::Right, Action::Below, Action::Focus] {
-                if ui.button(run.label()).clicked() {
-                    action = Some(TabAction::Run(run));
-                }
-            }
-            if !tab.pinned {
-                ui.separator();
-                if ui.button(close).clicked() {
-                    action = Some(TabAction::Close);
-                }
-            }
-            if action.is_some() {
-                ui.close_menu();
+            if let Some(a) = self.tab_context(ui, i, pin, close) {
+                action = Some(a);
             }
         });
-        if end.clicked() && tab.pinned {
+        if end && tab.pinned {
             action = Some(TabAction::Pin);
-        } else if (hit.middle_clicked() || end.clicked()) && !tab.pinned {
+        } else if (hit.middle_clicked() || end) && !tab.pinned {
             action = Some(TabAction::Close);
+        } else if hit.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
+            action = Some(ui.input(|i| TabAction::Mark(i.modifiers.shift, i.modifiers.ctrl)));
         } else if hit.double_clicked() {
-            action = Some(TabAction::Menu);
+            action = Some(if accordion {
+                TabAction::Expand
+            } else {
+                TabAction::Menu
+            });
         } else if hit.clicked() {
             action = Some(TabAction::Select);
         }
         if self.drag.source.is_none() {
-            hit.on_hover_text(localized_format!("{name}\nDrag to an edge to split · Drop on a tab to group\nRight-click for actions","{name}\nК краю окна — разделить · На вкладку — сгруппировать\nПравая кнопка — действия","{name}\nArrastra al borde para dividir o a otra pestaña para agrupar\nClic derecho para ver acciones"));
+            let folder = tab
+                .pane()
+                .session
+                .directory
+                .as_ref()
+                .map(|dir| format!("\n{}", dir.display()))
+                .unwrap_or_default();
+            let profile = tab.pane().session.profile.name;
+            let profile = if name == profile || tab.group() {
+                String::new()
+            } else {
+                format!("  ·  {profile}")
+            };
+            hit.on_hover_ui(|ui| {
+                ui.set_max_width(360.);
+                ui.label(format!(
+                    "{}  ·  {name}{profile}{folder}",
+                    self.session_number(slot, tab.focus)
+                ));
+                ui.weak(tr("Ctrl or Shift + click to select tabs"));
+                if self.settings.tab_previews {
+                    groups::preview(ui, tab, t);
+                }
+            });
         }
         action.map(|a| (i, a))
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui, t: Theme) {
-        let mut action = None;
         let bounds = ui.max_rect();
         let p = ui.painter();
+        let total = self.tab_count();
         label(
             p,
             bounds.min + vec2(13., 17.),
@@ -562,27 +720,86 @@ impl Velox {
                 "Tabs  ·  {}",
                 "Вкладки  ·  {}",
                 "Pestañas  ·  {}",
-                self.tabs.len()
+                self.session_position().1
             ),
             12.5,
             t.muted,
         );
+        let right = self.settings.sidebar_right;
+        let x = if right {
+            bounds.left() + 1.
+        } else {
+            bounds.right() - 1.
+        };
+        let grip = ui
+            .interact(
+                box_at(x - 4., bounds.top(), 8., bounds.height()),
+                ui.id().with("resize-side"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(CursorIcon::ResizeHorizontal);
+        if grip.double_clicked() {
+            self.settings.sidebar_width = 0;
+            self.save_soon(ui.ctx());
+        } else if grip.dragged() {
+            if let Some(pos) = grip.interact_pointer_pos() {
+                let width = if right {
+                    bounds.right() - pos.x
+                } else {
+                    pos.x - bounds.left()
+                };
+                self.settings.sidebar_width = width.round().clamp(142., 420.) as u16;
+                self.save_soon(ui.ctx());
+            }
+        }
         p.vline(
-            bounds.right() - 1.,
+            x,
             bounds.y_range(),
-            Stroke::new(1_f32, t.line()),
+            Stroke::new(
+                1_f32,
+                if grip.hovered() || grip.dragged() {
+                    t.accent
+                } else {
+                    t.line()
+                },
+            ),
         );
         ui.add_space(35.);
+        let focus = (self.active_slot(), total, bounds.height().round() as i32);
+        let reveal = self.strip.sidebar_focus != Some(focus);
+        self.strip.sidebar_focus = Some(focus);
+        let mut action = None;
+        let mut closing_settings = false;
         egui::ScrollArea::vertical()
+            .id_salt("shell-tree")
+            .animated(false)
+            .drag_to_scroll(ui.input(|i| i.has_touch_screen()))
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.;
-                for i in 0..self.tabs.len() {
-                    let r = ui
+                for slot in 0..total {
+                    let Some(item) = self.tab_at(slot) else {
+                        continue;
+                    };
+                    let mut r = ui
                         .allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover())
                         .0
                         .shrink2(vec2(6., 0.));
-                    let mut r = r;
+                    if reveal && slot == self.active_slot() && self.drag.source.is_none() {
+                        ui.scroll_to_rect(r, None);
+                        if r.bottom() > bounds.bottom() + 1. || r.top() < bounds.top() + 34. {
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    if !ui.is_rect_visible(r)
+                        && matches!(item,Item::Shell(i) if !self.tabs[i].group())
+                    {
+                        continue;
+                    }
+                    let Item::Shell(i) = item else {
+                        closing_settings = self.settings_tab(ui, r, None, t);
+                        continue;
+                    };
                     if self.tabs[i].group() {
                         let tab = &self.tabs[i];
                         let (symbol, tip) = if tab.collapsed {
@@ -595,7 +812,7 @@ impl Velox {
                             ui.id().with(("collapse", tab.id)),
                             box_at(r.left(), r.center().y - 12., 22., 24.),
                             symbol,
-                            crate::i18n::tr(tip),
+                            tr(tip),
                             false,
                             t,
                         )
@@ -610,141 +827,226 @@ impl Velox {
                     }
                     let tab = &self.tabs[i];
                     if tab.group() && !tab.collapsed {
-                        if let Some(choice) =
-                            members(ui, tab, i == self.current, &mut self.drag, t, false)
-                        {
+                        if let Some(choice) = members(
+                            ui,
+                            tab,
+                            i == self.current && self.panel != Some(Panel::Settings),
+                            &mut self.drag,
+                            t,
+                            false,
+                        ) {
                             action = Some((i, TabAction::Member(choice)));
                         }
                     }
                 }
+                if self.drag.source.is_some() {
+                    let clip = ui.clip_rect();
+                    if let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| clip.contains(*p)) {
+                        let dy = (clip.top() + 22. - pos.y).max(0.)
+                            - (pos.y + 22. - clip.bottom()).max(0.);
+                        if dy != 0. {
+                            ui.scroll_with_delta(vec2(0., dy));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
             });
-        if let Some((i, a)) = action {
+        if closing_settings {
+            self.close_settings();
+        } else if let Some((i, a)) = action {
             self.tab_action(ui.ctx(), i, a);
         }
     }
 
     pub(super) fn header(&mut self, ui: &mut Ui, ctx: &Context, t: Theme) {
         let r = ui.max_rect();
-        let edge = maximized(ctx).then_some(r.top());
         let mid = r.center().y;
-        let mut right = window_buttons(ui, t) - 7.;
+        let edge = maximized(ctx).then_some(r.top());
+        let divider = window_buttons(ui, t) - 7.;
         let p = ui.painter();
-        p.vline(right, (mid - 9.)..=(mid + 9.), Stroke::new(1_f32, t.line()));
-        right -= 9.;
-        for (symbol, action, panel) in [
-            (Icon::Gear, Action::Settings, Some(Panel::Settings)),
-            (Icon::Tune, Action::Quick, Some(Panel::Quick)),
-            (Icon::Search, Action::Find, Some(Panel::Find)),
-            (Icon::Grid, Action::Layout, Some(Panel::Layout)),
-            (Icon::SplitRight, Action::Right, None),
-            (Icon::SplitDown, Action::Below, None),
-            (Icon::Folder, Action::Workspaces, Some(Panel::Workspaces)),
-            (Icon::Commands, Action::Commands, Some(Panel::Commands)),
-        ] {
-            if (r.width() < 1050. && matches!(symbol, Icon::SplitDown | Icon::SplitRight))
-                || (r.width() < 780. && symbol == Icon::Folder)
-                || (r.width() < 620. && matches!(symbol, Icon::Search | Icon::Grid))
-            {
-                continue;
-            }
-            right -= 34.;
-            let rect = box_at(right, mid - 16., 32., 32.);
-            if tool(
-                ui,
-                ui.id().with(symbol),
-                rect,
-                symbol,
-                &self.settings.keys.tip(action),
-                panel.is_some() && self.panel == panel,
-                t,
-            )
-            .clicked()
-            {
-                if let Some(panel) = panel {
-                    self.toggle(panel);
-                } else {
-                    self.panel = None;
-                    self.split(ctx, symbol == Icon::SplitDown);
-                }
-            }
+        p.vline(
+            divider,
+            (mid - 9.)..=(mid + 9.),
+            Stroke::new(1_f32, t.line()),
+        );
+        let gear = box_at(divider - 41., mid - 16., 32., 32.);
+        if tool(
+            ui,
+            ui.id().with(Icon::Gear),
+            gear,
+            Icon::Gear,
+            &self.settings.keys.tip(Action::Settings),
+            self.panel == Some(Panel::Settings),
+            t,
+        )
+        .clicked()
+        {
+            self.toggle(Panel::Settings);
         }
+        let tools = gear.translate(vec2(-34., 0.));
+        self.tools_menu(ui, tools, t);
+
         let side = self.settings.tab_style == 2;
-        let prefs_width = if !self.settings_open {
-            0.
-        } else if r.width() < 700. {
-            64.
+        let total = self.tab_count();
+        let mut x = r.left() + 10.;
+        let sessions = self.session_position().1;
+        let show_list = sessions > 1 || tab_menu::list_open(ctx);
+        // Keep a compact leading run of pinned shells visible during overflow.
+        // Leave space for the active tab and the window drag target on small screens.
+        const PIN: f32 = 44.;
+        let limit = ((tools.left() - x - 298.) / PIN) as usize;
+        let pins = if side {
+            0
         } else {
-            150.
+            (0..total.min(limit)).take_while(|&slot| {
+                matches!(self.tab_at(slot),Some(Item::Shell(i)) if self.tabs[i].pinned && !self.tabs[i].group())
+            }).count()
         };
-        let mut x = 10.;
-        if !side && !self.tabs.is_empty() {
-            if self.panel.is_none()
+        let count = if self.settings.tab_style == 3 {
+            total
+                + self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, tab)| {
+                        tab.group()
+                            && (tab.expanded
+                                || (*i == self.current && self.panel != Some(Panel::Settings)))
+                    })
+                    .map(|(_, tab)| tab.panes.len())
+                    .sum::<usize>()
+        } else {
+            total
+        };
+        let layout = tabs::Row::new(
+            r.width(),
+            tools.left() - x - pins as f32 * PIN,
+            (count - pins).max(if show_list { 2 } else { 1 }),
+            self.settings.tab_style,
+        );
+        let switcher = if show_list {
+            layout.switcher.max(58.)
+        } else {
+            0.
+        };
+        let right = tools.left() - switcher;
+        if show_list {
+            self.tab_switcher(
+                ui,
+                box_at(right, mid - 15., switcher - 4., 30.),
+                layout.arrows,
+                t,
+            );
+        }
+
+        if !side {
+            self.strip.sidebar_focus = None;
+            if matches!(self.panel, None | Some(Panel::Settings))
                 && self.drag.source.is_none()
-                && self.tabs.len() > 1
+                && sessions > 1
                 && !ui.memory(|m| m.any_popup_open())
                 && !context_open(ctx)
             {
                 let scroll = ui.input(|i| {
-                    if i.modifiers.is_none()
-                        && i.pointer
-                            .hover_pos()
-                            .is_some_and(|p| r.contains(p) && p.x < right)
+                    if i.pointer
+                        .hover_pos()
+                        .is_some_and(|p| r.contains(p) && p.x < tools.left())
                     {
-                        i.raw_scroll_delta.y + i.raw_scroll_delta.x
+                        self.strip.wheel_step(i)
                     } else {
-                        0.
+                        None
                     }
                 });
-                if scroll != 0. {
-                    let n = self.tabs.len();
-                    self.select((self.current + if scroll < 0. { 1 } else { n - 1 }) % n);
+                if let Some(forward) = scroll {
+                    self.step_tab(forward);
                 }
             }
-            let available =
-                (right - x - prefs_width - 62. - (r.width() * 0.07).clamp(20., 100.)).max(105.);
-            let compact = self.settings.tab_style == 1;
-            let visible = ((available / if compact { 106. } else { 145. }) as usize).max(1);
-            let first = (self.current + 1).saturating_sub(visible);
-            let count = self.tabs.len().min(visible);
-            let width = (available / count as f32).min(if compact { 149. } else { 202. });
-            let left = x + (self.current - first) as f32 * width;
-            let marker = t
-                .tween(ctx, Id::new("tab-position"), left)
-                .clamp(10., (right - 68. - width).max(10.));
-            let bg = box_at(marker, mid - 17., width - 4., 34.);
-            if self.panel != Some(Panel::Settings) {
-                p.rect_filled(bg, 8., mix(t.base, t.active, 0.70));
-                p.rect_stroke(
-                    bg,
-                    8.,
-                    Stroke::new(1_f32, t.line()),
-                    egui::StrokeKind::Inside,
-                );
+            let (cells, active) = self.header_cells();
+            let total = cells.len() - pins;
+            if self.drag.source.is_none()
+                && !ui.memory(|m| m.any_popup_open())
+                && !context_open(ctx)
+            {
+                let shift_wheel = ui.input(|i| {
+                    if !i
+                        .pointer
+                        .hover_pos()
+                        .is_some_and(|p| r.contains(p) && p.x < tools.left())
+                    {
+                        return None;
+                    }
+                    i.events.iter().find_map(|e| match e {
+                        Event::MouseWheel {
+                            modifiers, delta, ..
+                        } if modifiers.shift
+                            && !modifiers.ctrl
+                            && !modifiers.alt
+                            && delta.x + delta.y != 0. =>
+                        {
+                            Some(delta.x + delta.y < 0.)
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some(forward) = shift_wheel {
+                    self.strip
+                        .browse(active.saturating_sub(pins), total, layout.capacity, forward);
+                }
+            }
+            let range = self.strip.visible(
+                total,
+                active.saturating_sub(pins),
+                layout.capacity,
+                self.drag.source.is_some() || active < pins,
+            );
+            if self.drag.source.is_some() && range.len() < total {
+                let start = x + pins as f32 * PIN;
+                let end = start + range.len() as f32 * layout.width;
+                let edge_hover = ctx
+                    .pointer_hover_pos()
+                    .filter(|p| r.contains(*p))
+                    .and_then(|p| {
+                        if p.x < start + 16. {
+                            Some(false)
+                        } else if p.x > end - 16. && p.x < end + 24. {
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    });
+                self.strip.scroll_drag(ctx, edge_hover, total - range.len());
             }
             let mut action = None;
-            for i in first..first + count {
-                if let Some(event) =
-                    self.tab_button(ui, i, box_at(x, mid - 17., width - 4., 34.), edge, t)
-                {
-                    action = Some(event);
+            let mut closing_settings = false;
+            for at in (0..pins).chain(range.map(|n| n + pins)) {
+                let w = if at < pins { PIN } else { layout.width };
+                let rect = box_at(x, mid - 17., w - 4., 34.);
+                let slot = match cells[at] {
+                    Cell::Root(slot) => slot,
+                    Cell::Member(i, n) => {
+                        if let Some(a) = self.inline_member(ui, (i, n), rect, edge, t) {
+                            action = Some((i, a));
+                        }
+                        x += w;
+                        continue;
+                    }
+                };
+                match self.tab_at(slot) {
+                    Some(Item::Shell(i)) => {
+                        if let Some(event) = self.tab_button(ui, i, rect, edge, t) {
+                            action = Some(event);
+                        }
+                    }
+                    Some(Item::Settings) => closing_settings = self.settings_tab(ui, rect, edge, t),
+                    None => break,
                 }
-                x += width;
+                x += w;
             }
-            if let Some((idx, action)) = action {
-                self.tab_action(ctx, idx, action);
+            if closing_settings {
+                self.close_settings();
+            } else if let Some((i, a)) = action {
+                self.tab_action(ctx, i, a);
             }
-        }
-        if side && self.panel == Some(Panel::Settings) && !self.tabs.is_empty() {
-            let width = (right - x - prefs_width - 104.).clamp(100., 150.);
-            let rect = box_at(x, mid - 17., width, 34.);
-            if let Some((idx, action)) = self.tab_button(ui, self.current, rect, edge, t) {
-                self.tab_action(ctx, idx, action);
-            }
-            x += width + 4.;
-        }
-        if prefs_width > 0. {
-            self.settings_tab(ui, box_at(x, mid - 17., prefs_width - 4., 34.), edge, t);
-            x += prefs_width;
         }
         if tool(
             ui,
@@ -759,11 +1061,11 @@ impl Velox {
         {
             self.open(ctx, self.default_profile(), None);
         }
-        self.menu_x = x + 19.;
+        self.menu_x = x;
         if tool(
             ui,
             ui.id().with("menu"),
-            box_at(x + 32., mid - 15., 25., 30.),
+            box_at(x + 31., mid - 15., 25., 30.),
             Icon::Down,
             &self.settings.keys.tip(Action::Profiles),
             self.panel == Some(Panel::Profiles),
@@ -874,7 +1176,9 @@ impl Velox {
             12.,
             t.muted,
         );
-        if self.tabs.len() > 1 && r.width() > 620. {
+        let (position, count) = self.session_position();
+        let show_position = count > 1 && r.width() > 620.;
+        if show_position {
             label(
                 p,
                 pos2(sep + 72., y),
@@ -883,8 +1187,8 @@ impl Velox {
                     "Tab {} of {}",
                     "Вкладка {} из {}",
                     "Pestaña {} de {}",
-                    self.current + 1,
-                    self.tabs.len()
+                    position + 1,
+                    count
                 ),
                 12.,
                 t.muted,
@@ -892,6 +1196,40 @@ impl Velox {
         }
         let x = r.right() - 12.;
         let mut project_end = x - 207.;
+        let mut quick = None;
+        // Keep the tab bar stable. All actions also live in the More menu.
+        if r.width() >= 640. {
+            p.vline(
+                project_end + 6.,
+                (y - 6.)..=(y + 6.),
+                Stroke::new(1_f32, t.line()),
+            );
+            let actions = [
+                (Icon::SplitDown, Action::Below),
+                (Icon::SplitRight, Action::Right),
+                (Icon::Search, Action::Find),
+                (Icon::Folder, Action::Workspaces),
+                (Icon::Commands, Action::Commands),
+            ];
+            let count = if r.width() < 840. { 3 } else { actions.len() };
+            for (glyph, action) in actions.into_iter().take(count) {
+                project_end -= 31.;
+                if tool(
+                    ui,
+                    ui.id().with(glyph),
+                    box_at(project_end, y - 12., 29., 24.),
+                    glyph,
+                    &self.settings.keys.tip(action),
+                    false,
+                    t,
+                )
+                .clicked()
+                {
+                    quick = Some(action);
+                }
+            }
+            project_end -= 8.;
+        }
         let mut copy_requested = false;
         if let Some(last) = s.last.filter(|_| r.width() >= 720.) {
             let time = format!("{:.2} s", last.elapsed.as_secs_f32());
@@ -923,12 +1261,7 @@ impl Velox {
         }
         let project = &tab.pane().project.data;
         if self.settings.hints && (project.branch.is_some() || project.kind.is_some()) {
-            let left = sep
-                + if self.tabs.len() > 1 && r.width() > 620. {
-                    185.
-                } else {
-                    72.
-                };
+            let left = sep + if show_position { 185. } else { 72. };
             if project_end - left > 47. {
                 let mut info = project.kind.unwrap_or_default().to_owned();
                 if let Some(branch) = &project.branch {
@@ -954,15 +1287,30 @@ impl Velox {
                     .on_hover_text(info);
             }
         }
-        icon(p, Icon::Grid, pos2(x - 176., y), t.muted);
+        let layout = ui
+            .interact(
+                box_at(x - 194., y - 12., 86., 24.),
+                ui.id().with("layout"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(self.settings.keys.tip(Action::Layout));
+        let ink = mix(t.muted, t.accent_text, t.hover(&layout));
+        if layout.clicked() {
+            quick = Some(Action::Layout);
+        }
+        icon(p, Icon::Grid, pos2(x - 176., y), ink);
         label(
             p,
             pos2(x - 160., y),
             Align2::LEFT_CENTER,
             format!("{} × {}", s.size.1, s.size.0),
             12.,
-            t.muted,
+            ink,
         );
+        if let Some(action) = quick {
+            self.perform(ui.ctx(), action, None);
+        }
         if copy_requested {
             self.perform(ui.ctx(), Action::CopyOutput, None);
         }

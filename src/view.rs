@@ -152,6 +152,7 @@ pub enum Interaction {
 }
 
 pub struct Pane {
+    pub last_visit: u64,
     grid: grid::Grid,
     last_input: std::time::Instant,
     mouse: mouse::Mouse,
@@ -175,6 +176,7 @@ impl Pane {
 
     pub fn new(session: Session) -> Self {
         Self {
+            last_visit: 0,
             grid: Default::default(),
             last_input: std::time::Instant::now(),
             mouse: Default::default(),

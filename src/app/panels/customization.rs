@@ -24,7 +24,17 @@ pub(super) fn choices(ui: &mut Ui, t: Theme, id: &str, names: &[&str], value: &m
         } else {
             mix(t.muted, t.text, t.hover(&resp))
         };
-        label(p, cell.center(), Align2::CENTER_CENTER, name, 12.5, ink);
+        let font = FontId::proportional(12.5);
+        let width = p.layout_no_wrap(name.into(), font, ink).size().x;
+        let size = 12.5 * ((cell.width() - 6.) / width).clamp(0.82, 1.);
+        label(
+            &ui.painter_at(cell),
+            cell.center(),
+            Align2::CENTER_CENTER,
+            name,
+            size,
+            ink,
+        );
         if resp.clicked() {
             next = i;
         }
@@ -66,12 +76,15 @@ pub(super) fn switch(ui: &mut Ui, t: Theme, name: &str, value: &mut bool) -> boo
     let amount = t.fade(ui.ctx(), hit.id.with("value"), *value, 0.13);
     let center = r.right_center() - vec2(22., 0.);
     let p = ui.painter();
-    label(
-        p,
-        r.left_center() + vec2(4., 0.),
-        Align2::LEFT_CENTER,
-        name,
-        14.,
+    let text = p.layout(
+        name.into(),
+        FontId::proportional(14.),
+        t.text,
+        (r.width() - 55.).max(60.),
+    );
+    p.galley(
+        r.left_center() + vec2(4., -text.size().y * 0.5),
+        text,
         t.text,
     );
     p.rect_filled(
@@ -428,6 +441,34 @@ impl Velox {
                     self.panel = None;
                 }
                 if count > 1 {
+                    let colors = row(ui, 32.);
+                    let tab = &mut self.tabs[self.current];
+                    label(
+                        ui.painter(),
+                        colors.left_center(),
+                        Align2::LEFT_CENTER,
+                        crate::i18n::tr("Group color"),
+                        13.,
+                        t.muted,
+                    );
+                    for (n, color) in Tab::colors(t).into_iter().enumerate() {
+                        let center = colors.right_center() - vec2(133. - 30. * n as f32, 0.);
+                        let hit = ui
+                            .interact(
+                                Rect::from_center_size(center, vec2(28., 28.)),
+                                ui.id().with(("color", n)),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if hit.clicked() {
+                            tab.color = Some(n);
+                        }
+                        ui.painter().circle_filled(center, 8., color);
+                        if hit.hovered() || tab.tint(t) == t.readable(color) {
+                            ui.painter()
+                                .circle_stroke(center, 11., Stroke::new(1.5_f32, t.text));
+                        }
+                    }
                     ui.add_space(8.);
                     let line = row(ui, 56.);
                     let w = line.width() / 4.;
@@ -516,20 +557,30 @@ impl Velox {
     }
 
     pub(super) fn close_group_ui(&mut self, ui: &Ui, r: Rect, t: Theme) {
-        let group = self
+        let targets: Vec<_> = self
             .tabs
             .iter()
-            .position(|tab| Some(tab.id) == self.closing);
-        if self.closing.is_some() && group.is_none() {
+            .enumerate()
+            .filter(|(_, t)| {
+                !t.pinned && self.closing.as_ref().is_some_and(|ids| ids.contains(&t.id))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if self.closing.is_some() && targets.is_empty() {
             self.panel = None;
             return;
         }
-        let title = if group.is_some() {
-            crate::i18n::tr("Close the entire group?")
-        } else {
-            crate::i18n::tr("Close this window?")
+        let (title, confirm) = match targets.as_slice() {
+            [] => ("Close this window?", "Close window"),
+            [i] if self.tabs[*i].group() => ("Close the entire group?", "Close group"),
+            _ => ("Close these tabs?", "Close tabs"),
         };
-        let sessions = group.map_or_else(|| self.running(), |idx| self.tabs[idx].panes.len());
+        let title = crate::i18n::tr(title);
+        let sessions = if targets.is_empty() {
+            self.running()
+        } else {
+            targets.iter().map(|&i| self.tabs[i].panes.len()).sum()
+        };
         label(
             ui.painter(),
             r.min + vec2(20., 32.),
@@ -563,16 +614,15 @@ impl Velox {
         if button(
             ui,
             box_at(r.right() - 170., r.bottom() - 54., 150., 34.),
-            if group.is_some() {
-                crate::i18n::tr("Close group")
-            } else {
-                crate::i18n::tr("Close window")
-            },
+            crate::i18n::tr(confirm),
             t,
             true,
         ) {
-            if let Some(idx) = group {
-                self.remove_tab(ui.ctx(), idx);
+            if !targets.is_empty() {
+                self.closing = None;
+                for index in targets.into_iter().rev() {
+                    self.remove_tab(ui.ctx(), index);
+                }
             } else {
                 self.close_approved = true;
                 self.panel = None;

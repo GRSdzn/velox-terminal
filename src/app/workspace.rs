@@ -30,6 +30,7 @@ pub(super) enum PaneAction {
     Close(usize),
     Detach(usize),
     Focus(usize),
+    New,
     View(Layout),
 }
 
@@ -38,6 +39,7 @@ pub(super) fn pane_menu(hit: &egui::Response, index: usize) -> Option<PaneAction
     chrome::context_menu(hit, |ui| {
         ui.set_min_width(180.);
         for (title, action) in [
+            ("New tab in group", PaneAction::New),
             ("Toggle pane zoom", PaneAction::Zoom(index)),
             ("Detach to a new tab", PaneAction::Detach(index)),
             ("Close this pane", PaneAction::Close(index)),
@@ -81,7 +83,7 @@ fn pane_strip(
         return Some(action);
     }
     if hit.drag_started_by(egui::PointerButton::Primary) {
-        drag.source = Some(Source {
+        drag.begin(Source {
             tab: tab.id,
             member: Some(index),
         });
@@ -162,7 +164,7 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
     let strip = box_at(
         r.left() + 14.,
         r.top() + 4.,
-        r.width() - 146.,
+        r.width() - 176.,
         r.height() - 8.,
     );
     let mut child = ui.new_child(
@@ -178,11 +180,16 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
     });
     egui::ScrollArea::horizontal()
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .drag_to_scroll(ui.input(|i| i.has_touch_screen()))
         .show(&mut child, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
                 for (i, pane) in tab.panes.iter().enumerate() {
                     let (r, hit) = ui.allocate_exact_size(vec2(143., 28.), Sense::click_and_drag());
+                    if ui.is_rect_visible(r) {
+                        drag.members
+                            .push((tab.id, i, r.intersect(ui.clip_rect()), false));
+                    }
                     if i == tab.focus && previous != Some(i) {
                         hit.scroll_to_me(None);
                     }
@@ -215,7 +222,7 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
                         action = Some(choice);
                     }
                     if hit.drag_started_by(egui::PointerButton::Primary) {
-                        drag.source = Some(Source {
+                        drag.begin(Source {
                             tab: tab.id,
                             member: Some(i),
                         });
@@ -242,6 +249,19 @@ fn member_bar(ui: &mut Ui, tab: &Tab, r: Rect, drag: &mut Drag, t: Theme) -> Opt
                 }
             });
         });
+    if tool(
+        ui,
+        ui.id().with("add-member"),
+        box_at(r.right() - 157., r.top() + 4., 28., 28.),
+        Icon::Plus,
+        crate::i18n::tr("New tab in group"),
+        false,
+        t,
+    )
+    .clicked()
+    {
+        action = Some(PaneAction::New);
+    }
     for (i, (mode, name, glyph)) in Layout::MODES.iter().enumerate() {
         let b = box_at(r.right() - 126. + 30. * i as f32, r.top() + 4., 29., 28.);
         if tool(
@@ -425,6 +445,10 @@ impl Velox {
                 tab.focus = i;
                 tab.zoomed = !tab.zoomed;
             }
+            PaneAction::New => {
+                let mode = tab.mode;
+                self.open(ctx, self.default_profile(), Some(mode));
+            }
             PaneAction::View(mode) => tab.change_layout(mode),
             PaneAction::Detach(i) => self.detach(i),
             PaneAction::Focus(i) => tab.focus = i,
@@ -450,14 +474,17 @@ impl Tab {
             self.pane().label().into()
         }
     }
-    pub(super) fn tint(&self, t: Theme) -> C {
-        let color = [
+    pub(super) fn colors(t: Theme) -> [C; 5] {
+        [
             t.accent,
             C::from_rgb(161, 157, 255),
             C::from_rgb(255, 178, 115),
             C::from_rgb(109, 196, 255),
             C::from_rgb(244, 134, 173),
-        ][self.id as usize % 5];
+        ]
+    }
+    pub(super) fn tint(&self, t: Theme) -> C {
+        let color = Self::colors(t)[self.color.unwrap_or(self.id as usize) % 5];
         t.readable(color)
     }
     fn remove(&mut self, idx: usize) -> Pane {
@@ -468,6 +495,7 @@ impl Tab {
         }
         if !self.group() {
             self.title.clear();
+            self.expanded = false;
             self.collapsed = false;
             self.mode = Layout::Stack;
             self.ratio = 0.5;
@@ -488,18 +516,34 @@ pub(super) struct Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum DropTarget {
+pub(super) enum DropTarget {
+    Member(u64, usize),
     Insert(usize),
     Join(u64, Layout, bool),
     Detach,
     SplitNew(Layout, bool),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum DragSource {
+    Terminal(Source),
+    Settings,
+}
+
 #[derive(Default)]
 pub(super) struct Drag {
-    pub source: Option<Source>,
+    pub source: Option<DragSource>,
+    pub members: Vec<(u64, usize, Rect, bool)>,
+    hover: Option<(u64, f64)>,
     // Keep drop previews at the painted bounds even when the hit area is taller.
-    pub slots: Vec<(u64, Rect, f32)>,
+    pub slots: Vec<(usize, Rect, f32)>,
+}
+
+impl Drag {
+    pub fn begin(&mut self, source: Source) {
+        self.hover = None;
+        self.source = Some(DragSource::Terminal(source));
+    }
 }
 
 impl Velox {
@@ -521,6 +565,7 @@ impl Velox {
         if idx >= self.tabs.len() {
             return;
         }
+        self.strip.marked.clear();
         if idx != self.current {
             self.previous = self.tabs.get(self.current).map(|t| t.id);
         }
@@ -544,7 +589,7 @@ impl Velox {
             self.next_id += 1;
             Tab::single(self.next_id, self.tabs[idx].remove(member))
         } else {
-            self.tabs.remove(idx)
+            self.take_tab(idx)
         }
     }
 
@@ -557,7 +602,7 @@ impl Velox {
             member: Some(idx),
         };
         let new = self.extract(src);
-        self.tabs.insert(self.current + 1, new);
+        self.insert_tab(self.current + 1, new);
         self.select(self.current + 1);
         self.sort_pins();
     }
@@ -568,6 +613,7 @@ impl Velox {
         if !tab.group() {
             return;
         }
+        tab.expanded = false;
         let focus = tab.focus;
         let rest = tab.panes.split_off(1);
         tab.focus = 0;
@@ -575,8 +621,7 @@ impl Velox {
         tab.change_layout(Layout::Stack);
         for (i, pane) in rest.into_iter().enumerate() {
             self.next_id += 1;
-            self.tabs
-                .insert(self.current + 1 + i, Tab::single(self.next_id, pane));
+            self.insert_tab(self.current + 1 + i, Tab::single(self.next_id, pane));
         }
         self.select(self.current + focus);
         self.sort_pins();
@@ -617,23 +662,46 @@ impl Velox {
         }
         self.tabs[self.current].focus = 0;
     }
-    fn place(&mut self, ctx: &Context, src: Source, drop: DropTarget) {
+    pub(super) fn place(&mut self, ctx: &Context, src: Source, drop: DropTarget) {
         let Some(si) = self.tabs.iter().position(|t| t.id == src.tab) else {
             return;
         };
         if src.member.is_some_and(|m| m >= self.tabs[si].panes.len()) {
             return;
         }
+        self.strip.marked.clear();
         self.panel = None;
         match drop {
+            DropTarget::Member(id, gap) => {
+                let Some(dest) = self.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                if id == src.tab {
+                    let Some(old) = src.member else {
+                        return;
+                    };
+                    self.current = dest;
+                    let tab = &mut self.tabs[dest];
+                    let pane = tab.panes.remove(old);
+                    tab.focus = (gap - usize::from(gap > old)).min(tab.panes.len());
+                    tab.panes.insert(tab.focus, pane);
+                } else {
+                    let moved = self.extract(src);
+                    self.current = self.tabs.iter().position(|t| t.id == id).unwrap();
+                    let tab = &mut self.tabs[self.current];
+                    tab.pinned |= moved.pinned;
+                    let gap = gap.min(tab.panes.len());
+                    tab.focus = gap + moved.focus;
+                    tab.panes.splice(gap..gap, moved.panes);
+                }
+            }
             DropTarget::Insert(mut dst) => {
                 let removed = src.member.is_none() || !self.tabs[si].group();
-                let item = self.extract(src);
-                if removed && dst > si {
+                if removed && dst > self.shell_slot(si) {
                     dst -= 1;
                 }
-                self.current = dst.min(self.tabs.len());
-                self.tabs.insert(self.current, item);
+                let item = self.extract(src);
+                self.insert_at_slot(dst, item);
             }
             DropTarget::Join(dest, mode, front) => {
                 if !self.tabs.iter().any(|t| t.id == dest) {
@@ -694,10 +762,18 @@ impl Velox {
         self.sort_pins();
     }
 
-    fn target(&self, src: Source, pos: Pos2, content: Rect) -> Option<(DropTarget, Rect, String)> {
+    fn tab_target(&self, src: Option<Source>, pos: Pos2) -> Option<(DropTarget, Rect, String)> {
         let side = self.settings.tab_style == 2;
-        for (i, &(id, r, top)) in self.drag.slots.iter().enumerate() {
-            if !r.with_min_y(top).expand(2.).contains(pos) {
+        for &(slot, r, top) in &self.drag.slots {
+            let mut hit = r.with_min_y(top).expand(2.);
+            if slot == 0 {
+                if side {
+                    hit.min.y = HEADER;
+                } else {
+                    hit.min.x = 0.;
+                }
+            }
+            if !hit.contains(pos) {
                 continue;
             }
             let point = if side {
@@ -705,15 +781,18 @@ impl Velox {
             } else {
                 (pos.x - r.left()) / r.width()
             };
-            if (0.25..0.75).contains(&point) && id != src.tab {
-                return Some((
-                    DropTarget::Join(id, Layout::Stack, false),
-                    r,
-                    crate::i18n::tr("Group tabs").into(),
-                ));
+            if let (Some(src), Some(tabs::Item::Shell(i))) = (src, self.tab_at(slot)) {
+                let id = self.tabs[i].id;
+                if (0.25..0.75).contains(&point) && id != src.tab {
+                    return Some((
+                        DropTarget::Join(id, Layout::Stack, false),
+                        r,
+                        crate::i18n::tr("Group tabs").into(),
+                    ));
+                }
             }
             let after = point > 0.5;
-            let index = self.tabs.iter().position(|t| t.id == id).unwrap_or(i) + usize::from(after);
+            let index = slot + usize::from(after);
             let line = if side {
                 box_at(
                     r.left(),
@@ -735,6 +814,61 @@ impl Velox {
                 crate::i18n::tr("Move tab").into(),
             ));
         }
+        // Settings has no shell to split or group. A blank tail in the strip
+        // is the only drop target outside the individual tab buttons.
+        if src.is_none() {
+            let &(slot, last, _) = self.drag.slots.last()?;
+            if slot + 1 == self.tab_count() {
+                let line = if side && pos.y > last.bottom() && last.x_range().contains(pos.x) {
+                    box_at(last.left(), last.bottom(), last.width(), 3.)
+                } else if !side && pos.y < HEADER && pos.x > last.right() {
+                    box_at(last.right(), last.top(), 3., last.height())
+                } else {
+                    return None;
+                };
+                return Some((
+                    DropTarget::Insert(self.tab_count()),
+                    line,
+                    crate::i18n::tr("Move to end").into(),
+                ));
+            }
+        }
+        None
+    }
+
+    fn target(&self, src: Source, pos: Pos2, content: Rect) -> Option<(DropTarget, Rect, String)> {
+        for &(id, index, r, vertical) in &self.drag.members {
+            if r.expand(1.).contains(pos) && (id != src.tab || src.member.is_some()) {
+                let after = if vertical {
+                    pos.y > r.center().y
+                } else {
+                    pos.x > r.center().x
+                };
+                let line = if vertical {
+                    box_at(
+                        r.left(),
+                        if after { r.bottom() } else { r.top() },
+                        r.width(),
+                        3.,
+                    )
+                } else {
+                    box_at(
+                        if after { r.right() } else { r.left() },
+                        r.top(),
+                        3.,
+                        r.height(),
+                    )
+                };
+                return Some((
+                    DropTarget::Member(id, index + usize::from(after)),
+                    line,
+                    crate::i18n::tr("Move tab").into(),
+                ));
+            }
+        }
+        if let Some(target) = self.tab_target(Some(src), pos) {
+            return Some(target);
+        }
         if !content.contains(pos) {
             if src.member.is_some() && pos.y < content.top() {
                 return Some((
@@ -743,9 +877,9 @@ impl Velox {
                     crate::i18n::tr("Move to new tab").into(),
                 ));
             }
-            if pos.y < HEADER && !side {
+            if pos.y < HEADER && self.settings.tab_style != 2 {
                 return Some((
-                    DropTarget::Insert(self.tabs.len()),
+                    DropTarget::Insert(self.tab_count()),
                     box_at(pos.x, 6., 3., 36.),
                     crate::i18n::tr("Move to end").into(),
                 ));
@@ -846,18 +980,71 @@ impl Velox {
             self.drag.source = None;
             return;
         };
-        let target = self.target(source, pos, content);
+        let whole = match source {
+            DragSource::Terminal(Source { tab, member: None }) => Some(tab),
+            _ => None,
+        };
+        let batch =
+            whole.is_some_and(|id| self.strip.marked.len() > 1 && self.strip.marked.contains(&id));
+        let copy = !batch && whole.is_some() && ctx.input(|i| i.modifiers.ctrl);
+        let mut target = match source {
+            DragSource::Terminal(src) if !batch && !copy => self.target(src, pos, content),
+            _ => self.tab_target(None, pos),
+        };
+        if copy {
+            if self.spaces.loading() {
+                target = None;
+            } else if let Some((_, _, name)) = &mut target {
+                *name = crate::i18n::tr("Duplicate tab").into();
+            }
+        }
+        // A quick pass over the centre still reorders. A deliberate hover stacks.
+        if self.settings.stack_delay {
+            if let Some((DropTarget::Join(id, Layout::Stack, _), r, _)) = &target {
+                if r.height() <= HEADER {
+                    let now = ctx.input(|i| i.time);
+                    let since = self
+                        .drag
+                        .hover
+                        .filter(|(key, _)| key == id)
+                        .map_or(now, |(_, start)| start);
+                    self.drag.hover = Some((*id, since));
+                    if now - since < 0.35 {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                            0.35 - (now - since),
+                        ));
+                        target = self.tab_target(None, pos);
+                    }
+                }
+            } else {
+                self.drag.hover = None;
+            }
+        }
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.drag.source = None;
             if let Some((action, _, _)) =
                 target.filter(|_| ctx.input(|i| i.pointer.primary_released()))
             {
-                self.place(ctx, source, action);
+                match (source, action) {
+                    (DragSource::Settings, DropTarget::Insert(gap)) => self.move_settings(gap),
+                    (_, DropTarget::Insert(gap)) if batch => self.move_marked(gap),
+                    (DragSource::Terminal(src), DropTarget::Insert(gap)) if copy => {
+                        if let Some(index) = self.tabs.iter().position(|t| t.id == src.tab) {
+                            self.clone_at(ctx, index, gap);
+                        }
+                    }
+                    (DragSource::Terminal(src), drop) => self.place(ctx, src, drop),
+                    _ => {}
+                }
             }
             ctx.request_repaint();
             return;
         }
-        ctx.set_cursor_icon(CursorIcon::Grabbing);
+        ctx.set_cursor_icon(if copy {
+            CursorIcon::Copy
+        } else {
+            CursorIcon::Grabbing
+        });
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("drop")));
         if let Some((_, r, text)) = target {
             painter.rect_filled(r, 7., t.accent.gamma_multiply(0.13));
@@ -1016,11 +1203,21 @@ mod tests {
 
         app.settings.tab_style = 2;
         app.toggle(Panel::Settings);
-        click(&ctx, &mut app, size, pos2(48., 24.));
+        click(&ctx, &mut app, size, pos2(70., 101.));
         assert!(app.panel.is_none() && app.settings_open);
-        click(&ctx, &mut app, size, pos2(26., 24.));
+        let settings = app
+            .drag
+            .slots
+            .iter()
+            .find(|(slot, ..)| *slot == app.settings_slot())
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, size, settings);
         assert!(app.panel == Some(Panel::Settings));
-        click(&ctx, &mut app, size, pos2(312., 24.));
+        click(&ctx, &mut app, size, pos2(348., 24.));
+        assert!(ctx.memory(|m| m.any_popup_open()));
+        click(&ctx, &mut app, size, pos2(155., 75.));
         assert!(app.panel == Some(Panel::Commands));
     }
 }

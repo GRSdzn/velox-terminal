@@ -1,3 +1,4 @@
+mod browser;
 mod commands;
 mod notices;
 mod spaces;
@@ -12,6 +13,8 @@ mod geometry;
 #[cfg(test)]
 mod interaction_tests;
 mod panels;
+mod tab_menu;
+mod tabs;
 
 use crate::{
     config::{self, Profile, Settings},
@@ -26,6 +29,8 @@ use eframe::egui::{
 use std::{env, fs, path::PathBuf};
 
 struct Tab {
+    color: Option<usize>,
+    expanded: bool,
     pinned: bool,
     collapsed: bool,
     zoomed: bool,
@@ -42,6 +47,8 @@ impl Tab {
     fn single(id: u64, pane: Pane) -> Self {
         Self {
             id,
+            color: None,
+            expanded: false,
             pinned: false,
             collapsed: false,
             zoomed: false,
@@ -75,7 +82,7 @@ enum Panel {
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Page {
     #[default]
-    Style,
+    General,
     Text,
     Input,
     Window,
@@ -89,6 +96,7 @@ pub struct Velox {
     updates: crate::updates::Updates,
     notice: Option<notices::Notice>,
     settings_open: bool,
+    strip: tabs::Strip,
     focus_mode: bool,
     settings_query: String,
     command_query: String,
@@ -104,7 +112,7 @@ pub struct Velox {
     hex: String,
     previous: Option<u64>,
     drag: Drag,
-    closing: Option<u64>,
+    closing: Option<Vec<u64>>,
     close_approved: bool,
     group_name: String,
 
@@ -149,6 +157,7 @@ impl Velox {
             updates: Default::default(),
             notice: None,
             settings_open: false,
+            strip: tabs::Strip::default(),
             focus_mode: false,
             settings_query: String::new(),
             command_query: String::new(),
@@ -157,7 +166,7 @@ impl Velox {
             window: Default::default(),
             save_at: None,
             next_id: 0,
-            page: Page::Style,
+            page: Page::General,
             capture: None,
             key_error: String::new(),
             swatch: panels::Swatch::Terminal(palette::BACKGROUND),
@@ -192,6 +201,7 @@ impl Velox {
     }
 
     fn open(&mut self, ctx: &Context, index: usize, split: Option<Layout>) {
+        self.strip.marked.clear();
         self.panel = None;
         let Some(profile) = self.profiles.get(index).cloned() else {
             self.error = Some(crate::i18n::tr("No Windows shells found").into());
@@ -227,9 +237,16 @@ impl Velox {
                     return;
                 }
                 self.previous = self.tabs.get(self.current).map(|t| t.id);
-                self.current = self.tabs.len();
                 self.next_id += 1;
-                self.tabs.push(Tab::single(self.next_id, pane));
+                let tab = Tab::single(self.next_id, pane);
+                if self.settings.open_beside && self.current + 1 < self.tabs.len() {
+                    self.current += 1;
+                    self.insert_tab(self.current, tab);
+                    self.sort_pins();
+                } else {
+                    self.current = self.tabs.len();
+                    self.tabs.push(tab);
+                }
             }
             Err(err) => {
                 self.error = Some(localized_format!(
@@ -271,7 +288,7 @@ impl Velox {
                 let focus = tab.focus;
                 self.close_member(ctx, focus);
             } else {
-                self.closing = Some(tab.id);
+                self.closing = Some(vec![tab.id]);
                 self.panel = Some(Panel::CloseGroup);
             }
             return;
@@ -280,10 +297,17 @@ impl Velox {
     }
 
     fn remove_tab(&mut self, ctx: &Context, index: usize) {
+        self.strip.marked.retain(|&id| id != self.tabs[index].id);
+        let previous = (self.settings.return_previous && index == self.current)
+            .then_some(self.previous)
+            .flatten();
         self.spaces.remember(&self.tabs[index], None);
-        self.tabs.remove(index);
+        self.take_tab(index);
         if self.current > index || self.current >= self.tabs.len() {
             self.current = self.current.saturating_sub(1);
+        }
+        if let Some(i) = previous.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+            self.current = i;
         }
         if self.tabs.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -339,6 +363,7 @@ impl Velox {
     fn close_settings(&mut self) {
         self.window.pending_import = None;
         self.settings_open = false;
+        self.strip.reset_settings();
         self.settings_query.clear();
         self.capture = None;
         self.key_error.clear();
@@ -353,6 +378,7 @@ impl Velox {
                 self.close_settings();
                 return;
             }
+            self.strip.marked.clear();
             self.settings_open = true;
         }
         if panel == Panel::Workspaces {
@@ -405,6 +431,7 @@ impl Velox {
             self.search.reset();
         }
         self.drag.slots.clear();
+        self.drag.members.clear();
         let theme = Theme::animated(ctx, &self.settings);
         let colors = self.settings.colors.colors();
         ctx.style_mut(|style| {
@@ -469,9 +496,13 @@ impl Velox {
                         self.footer(ui, theme);
                     }
                 });
-            if self.settings.tab_style == 2 && self.panel != Some(Panel::Settings) {
-                egui::SidePanel::left("sidebar")
-                    .exact_width(chrome::sidebar_width(screen))
+            if self.settings.tab_style == 2 {
+                let side = if self.settings.sidebar_right {
+                    egui::SidePanel::right("sidebar-right")
+                } else {
+                    egui::SidePanel::left("sidebar")
+                };
+                side.exact_width(chrome::sidebar_width(screen, &self.settings))
                     .resizable(false)
                     .show_separator_line(false)
                     .frame(frame)
@@ -504,6 +535,9 @@ impl Velox {
                     ui.disable();
                 }
                 self.content(ui, theme, &colors);
+                if focus && tab_menu::list_open(ctx) {
+                    self.focus_tab_list(ui, theme);
+                }
             })
             .response
             .rect;
@@ -513,6 +547,7 @@ impl Velox {
         self.drag_preview(ctx, content, theme);
         self.overlays(ctx, theme);
         self.show_notice(ctx, theme);
+        self.visit(ctx);
         if self.panel != Some(Panel::Settings) {
             self.capture = None;
             self.key_error.clear();
@@ -558,6 +593,7 @@ impl eframe::App for Velox {
                             self.settings.colors.overrides[palette::CUSTOM] = values;
                             self.settings.colors.preset = palette::CUSTOM;
                             self.window.theme_error = None;
+                            self.swatch = panels::Swatch::Terminal(palette::BACKGROUND);
                             self.hex.clear();
                             Velox::save(self);
                         }
@@ -1088,7 +1124,7 @@ mod tests {
         let mut app = Velox::empty(Settings::parse("motion=false"));
         app.toggle(Panel::Settings);
         for page in [
-            Page::Style,
+            Page::General,
             Page::Colors,
             Page::Input,
             Page::Window,
@@ -1255,7 +1291,8 @@ mod tests {
         assert!(app.panel == Some(Panel::Settings));
         click(&ctx, &mut app, pos2(101., 373.));
         assert!(app.page == Page::Keys);
-        click(&ctx, &mut app, pos2(142., 24.));
+        let close = app.drag.slots[0].1.right_center() - vec2(15., 0.);
+        click(&ctx, &mut app, close);
         assert!(!app.settings_open);
         assert!(app.panel.is_none());
         render(&ctx, &mut app, vec![Event::Paste("line 1\nline 2".into())]);

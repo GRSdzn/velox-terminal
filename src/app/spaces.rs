@@ -22,6 +22,10 @@ pub(super) struct Snapshot {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 struct Group {
     #[serde(default)]
+    color: Option<usize>,
+    #[serde(default)]
+    expanded: bool,
+    #[serde(default)]
     pinned: bool,
     title: String,
     layout: Layout,
@@ -50,6 +54,8 @@ impl Shell {
 impl Group {
     fn capture(tab: &Tab) -> Self {
         Self {
+            color: tab.color,
+            expanded: tab.expanded,
             pinned: tab.pinned,
             title: tab.title.clone(),
             layout: tab.mode,
@@ -131,6 +137,8 @@ impl Snapshot {
                 mode: group.layout,
                 ratio: group.ratio,
                 title: group.title.clone(),
+                color: group.color,
+                expanded: group.expanded,
                 pinned: group.pinned,
                 collapsed: false,
                 zoomed: false,
@@ -173,6 +181,7 @@ struct Pending {
     snapshot: Snapshot,
     receiver: mpsc::Receiver<anyhow::Result<Vec<Tab>>>,
     reopen: bool,
+    destination: Option<usize>,
 }
 
 #[derive(Default)]
@@ -228,6 +237,8 @@ impl Spaces {
     pub(super) fn remember(&mut self, tab: &Tab, member: Option<usize>) {
         let group = match member {
             Some(i) => Group {
+                color: None,
+                expanded: false,
                 pinned: false,
                 title: String::new(),
                 layout: Layout::Stack,
@@ -310,6 +321,69 @@ impl Velox {
         self.error = result.err().map(|e| e.to_string());
     }
 
+    pub(super) fn clone_tab(&mut self, ctx: &Context, index: usize) {
+        let slot = self.shell_slot(index) + 1;
+        self.clone_at(ctx, index, slot);
+    }
+
+    pub(super) fn clone_at(&mut self, ctx: &Context, index: usize, gap: usize) {
+        if self.spaces.loading() {
+            return;
+        }
+        let mut group = Group::capture(&self.tabs[index]);
+        group.pinned = false;
+        self.launch_workspace(
+            ctx,
+            Snapshot {
+                active: 0,
+                groups: vec![group],
+            },
+            false,
+        );
+        if let Some(pending) = self.spaces.pending.as_mut() {
+            pending.destination = Some(gap);
+        }
+    }
+
+    pub(super) fn closed_menu(&self, ui: &mut Ui) -> Option<Snapshot> {
+        if self.spaces.closed.is_empty() {
+            return None;
+        }
+        let mut restore = None;
+        ui.menu_button(tr("Recently closed"), |ui| {
+            ui.set_max_width(320.);
+            ui.add_enabled_ui(!self.spaces.loading(), |ui| {
+                for (n, snapshot) in self.spaces.closed.iter().enumerate() {
+                    let group = &snapshot.groups[0];
+                    let shell = &group.panes[group.focus];
+                    let title = [&group.title, &shell.title, &shell.profile]
+                        .into_iter()
+                        .find(|s| !s.is_empty())
+                        .unwrap_or(&shell.profile);
+                    let folder = shell
+                        .directory
+                        .as_deref()
+                        .and_then(|p| p.file_name())
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    let name = if folder.is_empty() {
+                        title.to_string()
+                    } else {
+                        format!("{title}  ·  {folder}")
+                    };
+                    if ui
+                        .add(egui::Button::new(format!("{}    {name}", n + 1)).truncate())
+                        .clicked()
+                    {
+                        restore = Some(snapshot.clone());
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        restore
+    }
+
     pub(super) fn reopen(&mut self, ctx: &Context) {
         if let Some(snapshot) = self.spaces.closed.front().cloned() {
             self.launch_workspace(ctx, snapshot, true);
@@ -333,6 +407,7 @@ impl Velox {
             snapshot,
             receiver,
             reopen,
+            destination: None,
         });
         self.panel = None;
         self.error = None;
@@ -353,11 +428,20 @@ impl Velox {
         let pending = self.spaces.pending.take().unwrap();
         match result {
             Ok(tabs) => {
-                let active = self.tabs.len() + pending.snapshot.active;
+                let previous = self.tabs.get(self.current).map(|t| t.id);
+                let mut active = self.tabs.len() + pending.snapshot.active;
                 for mut tab in tabs {
                     self.next_id += 1;
                     tab.id = self.next_id;
-                    self.tabs.push(tab);
+                    if let Some(gap) = pending.destination {
+                        self.insert_at_slot(gap.min(self.tab_count()), tab);
+                        active = self.current;
+                        if let Some(index) = self.tabs.iter().position(|t| Some(t.id) == previous) {
+                            self.current = index;
+                        }
+                    } else {
+                        self.tabs.push(tab);
+                    }
                 }
                 // Don't redirect input if another panel was opened during launch.
                 if self.panel.is_none() {
@@ -434,6 +518,8 @@ fn rejects_empty_or_inconsistent_layouts() {
     };
     assert!(snapshot.validate().is_err());
     let mut group = Group {
+        color: Some(2),
+        expanded: true,
         pinned: true,
         title: "開発".into(),
         layout: Layout::Grid,

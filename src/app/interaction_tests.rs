@@ -2,6 +2,11 @@
 use super::*;
 use egui::{FullOutput, Modifiers, PointerButton, Pos2, RawInput, Shape, Vec2, ViewportId};
 
+#[cfg(windows)]
+mod browser_tabs;
+#[cfg(windows)]
+mod tab_strip;
+
 struct UiTest {
     ctx: Context,
     app: Velox,
@@ -139,7 +144,7 @@ fn settings_use_the_destination_layout_on_the_click_frame() {
         assert_eq!(text_at(&clicked, label), text_at(&settled, label));
 
         let clicked = ui.click(pos2(98., 167.));
-        assert!(ui.app.page == Page::Style);
+        assert!(ui.app.page == Page::General);
         let settled = ui.frame(vec![]);
         assert_eq!(text_at(&clicked, tr("Preview")).is_some(), width > 1000.);
         assert_eq!(
@@ -167,7 +172,7 @@ fn animated_settings_keep_the_same_text_positions_during_fast_navigation() {
             (2, "Colors"),
             (6, "Updates"),
             (3, "Window"),
-            (0, "Appearance"),
+            (0, "General"),
         ] {
             let pos = if width > 670. {
                 text_at(&last, tr(title)).unwrap() + vec2(3., 3.)
@@ -205,7 +210,7 @@ fn animated_settings_keep_the_same_text_positions_during_fast_navigation() {
 }
 
 #[test]
-fn background_cards_edit_and_reset_independent_colors() {
+fn color_scopes_edit_and_reset_independent_backgrounds() {
     use crate::i18n::tr;
     for width in [1120., 780.] {
         let mut ui = UiTest::new();
@@ -214,14 +219,18 @@ fn background_cards_edit_and_reset_independent_colors() {
         ui.app.toggle(Panel::Settings);
         ui.app.page = Page::Colors;
         let first = ui.frame(vec![]);
-        let terminal = text_at(&first, tr("Terminal background")).unwrap() + vec2(5., 5.);
-        let interface = text_at(&first, tr("Velox background")).unwrap() + vec2(5., 5.);
-        let reset = text_at(&first, tr("Reset")).unwrap() + vec2(5., 5.);
-        let hex = reset - vec2(145., 0.);
+        let terminal = text_at(&first, tr("Terminal area")).unwrap() + vec2(5., 5.);
+        let interface = text_at(&first, tr("Velox interface")).unwrap() + vec2(5., 5.);
+        let reset = |out: &FullOutput| text_at(out, tr("Reset")).unwrap() + vec2(5., 5.);
+        let hex = |out: &FullOutput| text_at(out, "HEX").unwrap() + vec2(65., 6.);
+        assert!(text_at(&first, tr("Terminal background")).is_some());
+        assert!(text_at(&first, tr("Velox background")).is_none());
         let default = ui.app.settings.colors;
-        ui.click(interface);
+        let selected = ui.click(interface);
+        assert!(text_at(&selected, tr("Velox background")).is_some());
+        assert!(text_at(&selected, tr("Terminal background")).is_none());
         assert!(ui.app.swatch == panels::Swatch::InterfaceBackground);
-        ui.click(hex);
+        ui.click(hex(&selected));
         ui.frame(vec![Event::Paste("#203148".into())]);
         let panel = Some(palette::rgb(0x203148));
         assert_eq!(
@@ -239,7 +248,7 @@ fn background_cards_edit_and_reset_independent_colors() {
             text_at(&selected, tr("Reset")),
             text_at(&first, tr("Reset"))
         );
-        ui.click(hex);
+        ui.click(hex(&selected));
         assert!(ui.ctx.wants_keyboard_input());
         ui.frame(vec![Event::Text("120F24".into())]);
         let background = palette::rgb(0x120f24);
@@ -250,15 +259,15 @@ fn background_cards_edit_and_reset_independent_colors() {
             ui.app.hex
         );
         assert_eq!(ui.app.settings.interface[0].background, panel);
-        ui.click(interface);
-        ui.click(reset);
+        let shown = ui.click(interface);
+        ui.click(reset(&shown));
         assert_eq!(ui.app.settings.interface[0].background, None);
         assert_eq!(
             ui.app.settings.colors.colors()[palette::BACKGROUND],
             background
         );
-        ui.click(terminal);
-        ui.click(reset);
+        let shown = ui.click(terminal);
+        ui.click(reset(&shown));
         assert_eq!(ui.app.settings.colors, default);
         assert!(ui.app.save_at.is_some());
     }
@@ -270,13 +279,19 @@ fn switching_interface_theme_and_terminal_palette_is_independent() {
     let mut ui = UiTest::new();
     ui.app.toggle(Panel::Settings);
     ui.app.settings.colors.preset = palette::CUSTOM;
+    let general = ui.frame(vec![]);
+    assert!(text_at(&general, tr("Interface theme")).is_none());
+    assert!(text_at(&general, tr("Ocean")).is_none());
+    ui.app.page = Page::Colors;
     let first = ui.frame(vec![]);
-    let ocean = text_at(&first, tr("Ocean")).unwrap();
+    let interface = text_at(&first, tr("Velox interface")).unwrap();
+    let themes = ui.click(interface + vec2(4., 4.));
+    let ocean = text_at(&themes, tr("Ocean")).unwrap();
     ui.click(ocean + vec2(4., 4.));
     assert_eq!(ui.app.settings.theme, 2);
     assert_eq!(ui.app.settings.colors.preset, palette::CUSTOM);
-    ui.app.page = Page::Colors;
-    let colors = ui.frame(vec![]);
+    let terminal = text_at(&themes, tr("Terminal area")).unwrap();
+    let colors = ui.click(terminal + vec2(4., 4.));
     let iris = text_at(&colors, tr("Iris")).unwrap();
     let before = Theme::animated(&ui.ctx, &ui.app.settings);
     ui.click(iris + vec2(4., 4.));
@@ -295,7 +310,7 @@ fn switching_a_segment_keeps_every_label_visible() {
     let compact = text_at(&before, tr("Compact")).unwrap();
     let clicked = ui.click(compact + vec2(5., 5.));
     assert_eq!(ui.app.settings.tab_style, 1);
-    for label in ["Two levels", "Compact", "Left"] {
+    for label in ["Two levels", "Compact", "Vertical", "Accordion"] {
         assert!(text_at(&clicked, tr(label)).is_some(), "{label}");
     }
 }
@@ -362,4 +377,156 @@ fn dragging_along_the_top_edge_can_group_compact_tabs() {
     assert!(!ui.ctx.memory(|m| m.any_popup_open()));
     ui.click(second.right_center() - vec2(15., 0.));
     assert_eq!(ui.app.tabs.len(), 1);
+}
+
+#[test]
+fn preview_selects_the_element_under_the_pointer_and_edits_only_that_color() {
+    use crate::i18n::tr;
+    use panels::Swatch::*;
+    let mut ui = UiTest::new();
+    ui.app.toggle(Panel::Settings);
+    ui.app.page = Page::Colors;
+    let initial = ui.frame(vec![]);
+    let colors = ui.app.settings.colors;
+    for (name, key) in [
+        (r"D:\dev>", palette::PROMPT),
+        (" git", palette::COMMAND),
+        (" -1", palette::OPTION),
+        (" main", palette::ARGUMENT),
+        (" |", palette::OPERATOR),
+        ("https://github.com", palette::ACCENT),
+        ("README.md", palette::SELECTION),
+        ("a72de91  Update", palette::TEXT),
+    ] {
+        let button = text_at(&initial, name).unwrap_or_else(|| panic!("{name}")) + vec2(4., 5.);
+        ui.click(button);
+        assert_eq!(ui.app.swatch, Terminal(key), "{name}");
+    }
+    assert_eq!(colors, ui.app.settings.colors);
+    let command = text_at(&initial, " git").unwrap() + vec2(4., 5.);
+    let chosen = ui.click(command);
+    let hex = text_at(&chosen, "HEX").unwrap() + vec2(62., 4.);
+    ui.click(hex);
+    ui.frame(vec![Event::Paste("#66CCFF".into())]);
+    let mut expected = colors;
+    expected.overrides[expected.preset][palette::COMMAND] = Some(palette::rgb(0x66ccff));
+    assert_eq!(ui.app.settings.colors, expected);
+    let interface = text_at(&initial, tr("Velox interface")).unwrap();
+    let sample = ui.click(interface + vec2(5., 5.));
+    let button = text_at(&sample, tr("New tab")).unwrap() + vec2(3., 4.);
+    ui.click(button);
+    assert_eq!(ui.app.swatch, InterfaceAccent);
+    assert!(ui.app.tabs.is_empty());
+    assert_eq!(ui.app.settings.colors, expected);
+}
+
+#[test]
+fn settings_search_targets_a_color_without_applying_a_theme() {
+    for (query, expected) in [
+        ("velox background", panels::Swatch::InterfaceBackground),
+        ("interface accent", panels::Swatch::InterfaceAccent),
+        (
+            "terminal background",
+            panels::Swatch::Terminal(palette::BACKGROUND),
+        ),
+        ("bright green", panels::Swatch::Terminal(10)),
+        ("argument", panels::Swatch::Terminal(palette::ARGUMENT)),
+        ("ocean", panels::Swatch::InterfaceBackground),
+    ] {
+        let mut ui = UiTest::new();
+        ui.app.toggle(Panel::Settings);
+        ui.frame(vec![]);
+        ui.click(pos2(105., 121.));
+        ui.frame(vec![Event::Text(query.into())]);
+        assert!(ui.app.page == Page::Colors, "{query}");
+        assert_eq!(ui.app.swatch, expected);
+        assert_eq!(ui.app.settings.theme, 0);
+        assert_eq!(ui.app.settings.colors, palette::Palette::default());
+    }
+}
+
+#[test]
+fn compact_color_editor_keeps_scope_description_and_rgb_controls_in_view() {
+    use crate::i18n::tr;
+    let mut ui = UiTest::new();
+    ui.size = vec2(746., 453.);
+    ui.scale = 1.5;
+    ui.app.settings.syntax = false;
+    ui.app.toggle(Panel::Settings);
+    ui.app.page = Page::Colors;
+    let colors = ui.frame(vec![]);
+    let command = text_at(&colors, " git").unwrap() + vec2(4., 4.);
+    let editor = ui.click(command);
+    for label in [tr("Velox interface"), tr("Command"), "HEX", "R", "G", "B"] {
+        let at = text_at(&editor, label).unwrap_or_else(|| panic!("{label}"));
+        assert!(at.y + 14. <= ui.size.y - chrome::FOOTER, "{label} {at:?}");
+    }
+    let enable = text_at(&editor, tr("Enable command highlighting")).unwrap() + vec2(5., 6.);
+    assert!(!ui.app.settings.syntax);
+    ui.click(enable);
+    assert!(ui.app.settings.syntax);
+    let unchanged = ui.app.settings.colors;
+    let first = ui.frame(vec![]);
+    let target = text_at(&first, tr("Velox interface")).unwrap() + vec2(5., 6.);
+    ui.frame(vec![
+        Event::PointerMoved(pos2(502., 335.)),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., -380.),
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    let scrolled = ui.frame(vec![]);
+    assert_eq!(
+        text_at(&scrolled, tr("Velox interface")),
+        text_at(&first, tr("Velox interface"))
+    );
+    ui.click(target);
+    assert_eq!(ui.app.swatch, panels::Swatch::InterfaceBackground);
+    assert_eq!(ui.app.settings.colors, unchanged);
+}
+
+#[test]
+fn picker_keeps_hue_on_gray_and_closes_without_leaving_settings() {
+    use crate::i18n::tr;
+    let mut ui = UiTest::new();
+    ui.app.toggle(Panel::Settings);
+    ui.app.page = Page::Colors;
+    let initial = ui.frame(vec![]);
+    let open = text_at(&initial, "HEX").unwrap() + vec2(-40., 6.);
+    let default = ui.app.settings.colors;
+    let mut gray = default;
+    gray.overrides[0][palette::BACKGROUND] = Some(C::from_rgb(120, 120, 120));
+    ui.app.settings.colors = gray;
+    ui.click(open);
+    ui.frame(vec![]);
+    assert!(ui.ctx.memory(|m| m.any_popup_open()));
+    assert_eq!(ui.app.settings.colors, gray);
+    ui.click(pos2(588., 479.));
+    assert_eq!(ui.app.settings.colors, gray);
+    ui.click(pos2(704., 337.));
+    let picked = ui.app.settings.colors.colors()[palette::BACKGROUND];
+    assert!(
+        picked.g() > 200 && picked.b() > 200 && picked.r() < 40,
+        "{picked:?}"
+    );
+    let escape = || Event::Key {
+        key: Key::Escape,
+        physical_key: Some(Key::Escape),
+        pressed: true,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    };
+    ui.frame(vec![escape()]);
+    assert!(!ui.ctx.memory(|m| m.any_popup_open()));
+    assert!(ui.app.panel == Some(Panel::Settings));
+    ui.click(open);
+    ui.frame(vec![]);
+    assert!(ui.ctx.memory(|m| m.any_popup_open()));
+    let position = text_at(&initial, tr("General")).unwrap() + vec2(4., 4.);
+    ui.click(position);
+    assert!(ui.app.page == Page::General);
+    assert!(!ui.ctx.memory(|m| m.any_popup_open()));
+    ui.frame(vec![escape()]);
+    assert!(!ui.app.settings_open);
 }

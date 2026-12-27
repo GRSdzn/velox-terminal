@@ -174,6 +174,9 @@ fn custom_interface_background_keeps_text_legible() {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Back,
+    More,
+    Palette,
     Folder,
     Commands,
     Stack,
@@ -213,6 +216,21 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
         );
     };
     match icon {
+        Back => {
+            line(2.5, -5., -2.5, 0.);
+            line(-2.5, 0., 2.5, 5.);
+        }
+        More => {
+            for x in [-5.5, 0., 5.5] {
+                p.circle_filled(at + vec2(x, 0.), 1.55, color);
+            }
+        }
+        Palette => {
+            p.circle_stroke(at, 8., stroke);
+            for (x, y) in [(-3.8, 0.), (0., -3.8), (3.8, 0.), (0., 3.8)] {
+                p.circle_filled(at + vec2(x, y), 1.55, color);
+            }
+        }
         Chevron => {
             line(-2.5, -5., 2.5, 0.);
             line(2.5, 0., -2.5, 5.);
@@ -411,6 +429,23 @@ pub fn badge(p: &Painter, at: Pos2, profile: &Profile, bg: C) {
 
 pub fn label(p: &Painter, at: Pos2, align: Align2, text: impl ToString, size: f32, color: C) {
     p.text(at, align, text, FontId::proportional(size), color);
+}
+
+pub fn short_label(ui: &Ui, rect: Rect, text: &str, size: f32, ink: C) {
+    if rect.width() < 5. {
+        return;
+    }
+    let mut job =
+        egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), ink);
+    job.wrap.max_width = rect.width();
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ui.fonts(|f| f.layout_job(job));
+    ui.painter_at(rect).galley(
+        rect.left_center() - vec2(0., galley.size().y * 0.5),
+        galley,
+        ink,
+    );
 }
 
 pub fn box_at(x: f32, y: f32, w: f32, h: f32) -> Rect {

@@ -3,7 +3,7 @@ use crate::i18n::tr;
 
 enum Choice {
     Action(Action),
-    Tab(usize),
+    Tab(usize, usize),
     Insert { suffix: String, revision: u64 },
 }
 
@@ -44,11 +44,11 @@ impl Velox {
                 rank: 0,
             })
             .collect();
-        for (index, tab) in self.tabs.iter().enumerate() {
+        for (index, (slot, member)) in self.sessions().enumerate() {
             entries.push(Entry {
-                title: tab.title(),
+                title: self.session_caption(slot, member),
                 detail: format!("{}  {}", tr("Switch to tab"), index + 1),
-                choice: Choice::Tab(index),
+                choice: Choice::Tab(slot, member),
                 rank: 0,
             });
         }
@@ -236,7 +236,7 @@ impl Velox {
             self.panel = None;
             match commands.swap_remove(index).choice {
                 Choice::Action(action) => self.perform(ui.ctx(), action, None),
-                Choice::Tab(index) => self.select(index),
+                Choice::Tab(slot, member) => self.select_session(slot, member),
                 Choice::Insert { suffix, revision } => {
                     if let Some(pane) = self.active() {
                         if pane.session.revision() == revision {

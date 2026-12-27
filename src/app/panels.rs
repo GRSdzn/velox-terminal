@@ -97,6 +97,9 @@ fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, settings: &Settings, t
 
 impl Velox {
     pub(super) fn overlays(&mut self, ctx: &Context, t: Theme) {
+        if self.panel != Some(Panel::Settings) || self.page != Page::Colors {
+            colors::dismiss_picker(ctx);
+        }
         let screen = ctx.screen_rect();
         let intent = self.panel;
         for panel in [
@@ -129,12 +132,12 @@ impl Velox {
                     478_f32.min(screen.width() - 20.),
                     space.min(66. + self.command_rows as f32 * 35.),
                 ),
-                Panel::Quick => (368., space.min(335.)),
+                Panel::Quick => (368., space.min(265.)),
                 Panel::Settings => continue,
                 Panel::Layout => (
                     362.,
                     space.min(if self.tabs.get(self.current).is_some_and(Tab::group) {
-                        445.
+                        484.
                     } else {
                         331.
                     }),
@@ -142,7 +145,8 @@ impl Velox {
                 Panel::CloseGroup => (412., 166.),
                 Panel::Profiles => (
                     296.,
-                    (88. + self.profiles.len() as f32 * 36. + self.tabs.len() as f32 * 34.)
+                    (88. + self.profiles.len() as f32 * 36.
+                        + self.session_position().1 as f32 * 34.)
                         .min(space)
                         .min(468.),
                 ),
@@ -268,7 +272,7 @@ impl Velox {
                         self.open(ui.ctx(), i, None);
                     }
                 }
-                if !self.tabs.is_empty() {
+                if self.tab_count() > 0 {
                     ui.add_space(4.);
                     let at = ui.cursor().min;
                     ui.painter().hline(
@@ -278,15 +282,12 @@ impl Velox {
                     );
                     caption(ui, crate::i18n::tr("Open tabs"), t);
                     let mut select = None;
-                    for (i, tab) in self.tabs.iter().enumerate() {
+                    let current = self.session_position().0;
+                    for (i, (slot, member)) in self.sessions().enumerate() {
+                        let name = self.session_caption(slot, member);
                         let r = row(ui, 34.);
-                        let hit = item(
-                            ui,
-                            ui.id().with(("switch", tab.id)),
-                            r,
-                            i == self.current,
-                            t,
-                        );
+                        let active = i == current;
+                        let hit = item(ui, ui.id().with(("switch", i)), r, active, t);
                         let p = ui.painter();
                         label(
                             p,
@@ -296,15 +297,14 @@ impl Velox {
                             12.,
                             t.muted,
                         );
-                        label(
-                            p,
-                            r.left_center() + vec2(38., 0.),
-                            Align2::LEFT_CENTER,
-                            tab.title(),
+                        crate::ui::short_label(
+                            ui,
+                            r.with_min_x(r.left() + 38.).with_max_x(r.right() - 34.),
+                            &name,
                             13.5,
                             t.text,
                         );
-                        if i == self.current {
+                        if active {
                             icon(
                                 p,
                                 Icon::Check,
@@ -313,11 +313,11 @@ impl Velox {
                             );
                         }
                         if hit.clicked() {
-                            select = Some(i);
+                            select = Some((slot, member));
                         }
                     }
-                    if let Some(i) = select {
-                        self.select(i);
+                    if let Some((slot, member)) = select {
+                        self.select_session(slot, member);
                     }
                 }
             });

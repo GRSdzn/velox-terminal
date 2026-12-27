@@ -74,25 +74,45 @@ impl Velox {
                     tab.zoomed = !tab.zoomed;
                 }
             }
+            CloneTab => {
+                if self.current < self.tabs.len() {
+                    self.clone_tab(ctx, self.current);
+                }
+            }
+            MoveLeft | MoveRight => self.shift_tab(ctx, action == MoveRight),
+            InGroup => {
+                if let Some(tab) = self.tabs.get(self.current) {
+                    self.open(ctx, self.default_profile(), Some(tab.mode));
+                }
+            }
             Reopen => self.reopen(ctx),
             New => self.open(ctx, self.default_profile(), None),
             Close if self.panel == Some(Panel::Settings) => self.close_settings(),
-            Close => self.close(ctx, self.current, true),
-            PinTab => self.pin_tab(self.current),
-            Next | Prev if !self.tabs.is_empty() => {
-                let n = self.tabs.len() + usize::from(self.settings_open);
-                let current = if self.panel == Some(Panel::Settings) {
-                    self.tabs.len()
-                } else {
-                    self.current
-                };
-                let idx = (current + if action == Next { 1 } else { n - 1 }) % n;
-                if idx == self.tabs.len() {
-                    self.toggle(Panel::Settings);
-                } else {
-                    self.select(idx);
+            Close | PinTab if self.strip.marked.len() > 1 => {
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| self.strip.marked.contains(&t.id))
+                {
+                    let pin = self
+                        .tabs
+                        .iter()
+                        .any(|t| self.strip.marked.contains(&t.id) && !t.pinned);
+                    self.batch(
+                        ctx,
+                        i,
+                        if action == Close {
+                            browser::Batch::Close
+                        } else {
+                            browser::Batch::Pin(pin)
+                        },
+                    );
                 }
             }
+            Close => self.close(ctx, self.current, true),
+            PinTab => self.pin_tab(self.current),
+            Next | Prev => self.cycle(action == Next),
+            TabSearch => self.open_tab_list(ctx),
             Quick => self.toggle(Panel::Quick),
             Focus => self.focus_mode = !self.focus_mode,
             DropDown => self.window.toggle_dropdown(),
@@ -206,12 +226,14 @@ impl Velox {
                     p.scroll(if action == PageUp { step } else { -step });
                 }
             }
-            _ => {}
         }
     }
 
     pub(super) fn keyboard(&mut self, ctx: &Context) {
-        if ctx.memory(|m| m.any_popup_open()) || chrome::context_open(ctx) {
+        if self.drag.source.is_some()
+            || ctx.memory(|m| m.any_popup_open())
+            || chrome::context_open(ctx)
+        {
             return;
         }
         let mods = ctx.input(|i| i.modifiers);
@@ -253,8 +275,11 @@ impl Velox {
                 });
                 if let Some(
                     a @ (Action::New
+                    | Action::MoveLeft
+                    | Action::MoveRight
                     | Action::Next
                     | Action::Prev
+                    | Action::TabSearch
                     | Action::Close
                     | Action::Settings
                     | Action::Quick
@@ -277,17 +302,21 @@ impl Velox {
                             _ => None,
                         })
                     }) {
-                        self.select(index);
+                        let target = self.sessions().nth(index);
+                        if let Some((slot, member)) = target {
+                            self.select_session(slot, member);
+                        }
                     }
                 }
             }
             return;
         }
-        if self.focus_mode && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.focus_mode = false;
+        if !self.strip.marked.is_empty() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.strip.marked.clear();
             return;
         }
-        if self.drag.source.is_some() {
+        if self.focus_mode && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.focus_mode = false;
             return;
         }
         let mut skip_alt_text = false;
@@ -308,7 +337,7 @@ impl Velox {
                 }
                 skip_alt_text = matches!(event,Event::Key{modifiers,..} if modifiers.alt);
                 self.perform(ctx, a, Some(event));
-                if self.panel.is_some() {
+                if self.panel.is_some() || tab_menu::list_open(ctx) {
                     break;
                 }
                 continue;
@@ -373,11 +402,13 @@ impl Velox {
                         key
                     };
                     if let Some(index) = number_tab(code, m) {
-                        if self.settings_open && index == self.tabs.len() {
-                            self.toggle(Panel::Settings);
+                        let target = self.sessions().nth(index);
+                        if let Some((slot, member)) = target {
+                            self.select_session(slot, member);
+                        }
+                        if self.panel == Some(Panel::Settings) {
                             break;
                         }
-                        self.select(index);
                         continue;
                     }
                     let lang = self.settings.hints_locale();

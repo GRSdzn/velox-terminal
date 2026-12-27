@@ -38,7 +38,12 @@ impl Velox {
             bounds.min.y += chrome::HEADER;
             bounds.max.y -= chrome::FOOTER;
             if self.settings.tab_style == 2 {
-                bounds.min.x += chrome::sidebar_width(bounds);
+                let w = chrome::sidebar_width(bounds, &self.settings);
+                if self.settings.sidebar_right {
+                    bounds.max.x -= w;
+                } else {
+                    bounds.min.x += w;
+                }
             }
         }
         Viewport::new(ctx, bounds, &self.settings, self.focus_mode)
