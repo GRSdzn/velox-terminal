@@ -108,7 +108,7 @@ pub struct Settings {
     pub padding: u8,
     pub keys: Bindings,
     pub colors: Palette,
-    pub interface: [InterfaceColors; 3],
+    pub interface: [InterfaceColors; palette::INTERFACES.len()],
     pub tab_style: usize,
     pub sidebar_right: bool,
     pub sidebar_width: u16,
@@ -215,6 +215,38 @@ impl Settings {
         if !backup.settings.keys().any(|k| k.starts_with("ui.")) {
             canonical.settings.retain(|k, _| !k.starts_with("ui."));
         }
+        // The entire set was added after 0.3.3. A partially missing set
+        // still indicates an incomplete export.
+        const TAB_OPTIONS: [&str; 7] = [
+            "sidebar_right",
+            "sidebar_width",
+            "recent_order",
+            "open_beside",
+            "return_previous",
+            "stack_delay",
+            "tab_previews",
+        ];
+        if TAB_OPTIONS
+            .iter()
+            .all(|&k| !backup.settings.contains_key(k))
+        {
+            for k in TAB_OPTIONS {
+                canonical.settings.remove(k);
+            }
+            // Loading an older shortcut may disable a new default binding.
+            for action in [
+                Action::CloneTab,
+                Action::MoveLeft,
+                Action::MoveRight,
+                Action::InGroup,
+                Action::TabSearch,
+            ] {
+                let key = format!("key.{}", action.id());
+                if !backup.settings.contains_key(&key) && prefs.keys.get(action).is_none() {
+                    canonical.settings.remove(&key);
+                }
+            }
+        }
         if canonical != backup {
             return None;
         }
@@ -277,7 +309,7 @@ impl Settings {
             color_prompt: true,
             motion: true,
             font: 16.0,
-            theme: 0,
+            theme: palette::MONO_UI,
             profile: String::new(),
         };
         let mut keys = vec![];
@@ -372,15 +404,28 @@ impl Settings {
                     }
                     "motion" => prefs.motion = value != "false",
                     "font" => prefs.font = value.parse::<u8>().unwrap_or(16).clamp(10, 32) as f32,
-                    "theme" => prefs.theme = value.parse::<usize>().unwrap_or(0).min(2),
+                    "theme" => {
+                        prefs.theme = value
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|&id| id < palette::INTERFACES.len())
+                            .unwrap_or(palette::MONO_UI)
+                    }
                     "profile" => prefs.profile = value.into(),
                     _ => {}
                 }
             }
         }
-        prefs.colors.preset = preset.unwrap_or(prefs.theme);
+        let paired = if prefs.theme == palette::MONO_UI {
+            palette::MONO
+        } else {
+            prefs.theme
+        };
+        prefs.colors.preset = preset.unwrap_or(paired);
         // Preserve the visible accent once when migrating from a shared palette.
         if legacy_accent
+            && prefs.theme != palette::MONO_UI
+            && prefs.colors.preset != palette::MONO
             && (prefs.colors.preset != prefs.theme
                 || prefs.colors.overrides[prefs.colors.preset][palette::ACCENT].is_some())
         {
@@ -500,6 +545,67 @@ fn portable_settings_validate_and_keep_local_state() {
     ] {
         assert!(local.parse_backup(&invalid).is_none());
     }
+}
+
+#[test]
+fn import_033_keeps_custom_colors_and_shortcut_priority() {
+    let source =
+        Settings::parse("theme=0\npalette=4\nui.0.accent=#203040\ncolor.4.17=#182738\ntabs=2");
+    let mut old = source.portable();
+    for key in [
+        "open_beside",
+        "return_previous",
+        "recent_order",
+        "stack_delay",
+        "tab_previews",
+        "sidebar_right",
+        "sidebar_width",
+    ] {
+        old.settings.remove(key);
+    }
+    old.settings.insert("key.New".into(), "Ctrl+Alt+D".into());
+    let restore = |file: &PreferencesFile| {
+        Settings::parse("").parse_backup(&serde_json::to_string(file).unwrap())
+    };
+    let imported = restore(&old).unwrap();
+    assert_eq!(imported.theme, 0);
+    assert_eq!(imported.interface, source.interface);
+    assert_eq!(imported.colors, source.colors);
+    assert_eq!(imported.tab_style, 2);
+    assert_eq!(
+        imported.keys.get(Action::New),
+        Some(Action::CloneTab.default_chord())
+    );
+    assert_eq!(imported.keys.get(Action::CloneTab), None);
+    assert!(restore(&imported.portable()).is_some());
+    old.settings.insert("sidebar_right".into(), "true".into());
+    assert!(restore(&old).is_none());
+}
+
+#[test]
+fn mono_is_the_default_without_renumbering_existing_schemes() {
+    for input in ["", "profile=CMD\ntabs=3", "theme=3"] {
+        let prefs = Settings::parse(input);
+        assert_eq!(prefs.theme, palette::MONO_UI);
+        assert_eq!(prefs.colors.preset, palette::MONO);
+        let json = serde_json::to_string(&prefs.portable()).unwrap();
+        for saved in [
+            Settings::parse(&prefs.serialize()),
+            prefs.parse_backup(&json).unwrap(),
+        ] {
+            assert_eq!(saved.theme, prefs.theme);
+            assert_eq!(saved.interface, prefs.interface);
+            assert_eq!(saved.colors, prefs.colors);
+        }
+    }
+    let old = Settings::parse("theme=0\npalette=0\nui.0.accent=auto\ncolor.0.17=#080F26");
+    assert_eq!(palette::INTERFACES[old.theme], "Graphite");
+    assert_eq!(palette::NAMES[old.colors.preset], "Mint");
+    assert_eq!(
+        old.colors.colors()[palette::BACKGROUND],
+        palette::rgb(0x080f26)
+    );
+    assert_eq!(Settings::parse("palette=4").colors.preset, palette::CUSTOM);
 }
 
 #[test]
@@ -658,6 +764,6 @@ fn settings_ignore_invalid_entries() {
     assert!(!Settings::parse("motion=false\n").motion);
     assert_eq!(
         (prefs.font, prefs.theme, prefs.profile.as_str()),
-        (16.0, 2, "CMD")
+        (16.0, palette::MONO_UI, "CMD")
     );
 }

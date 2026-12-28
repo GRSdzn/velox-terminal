@@ -11,7 +11,13 @@ pub const OPTION: usize = 23;
 pub const ARGUMENT: usize = 24;
 pub const OPERATOR: usize = 25;
 pub const COUNT: usize = 26;
-pub const NAMES: [&str; 5] = ["Mint", "Iris", "Lagoon", "Amber", "Custom"];
+// IDs are persisted in INI and JSON. Display order is independent of these IDs.
+pub const NAMES: [&str; 6] = ["Mint", "Iris", "Lagoon", "Amber", "Custom", "Mono"];
+pub const MONO: usize = 5;
+pub const ORDER: [usize; NAMES.len()] = [MONO, 0, 1, 2, 3, CUSTOM];
+pub const INTERFACES: [&str; 4] = ["Graphite", "Dusk", "Ocean", "Mono"];
+pub const MONO_UI: usize = 3;
+pub const INTERFACE_ORDER: [usize; INTERFACES.len()] = [MONO_UI, 0, 1, 2];
 pub const CUSTOM: usize = 4;
 pub const LABELS: [&str; COUNT] = [
     "Black",
@@ -57,7 +63,7 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            preset: 0,
+            preset: MONO,
             overrides: [[None; COUNT]; NAMES.len()],
         }
     }
@@ -65,6 +71,14 @@ impl Default for Palette {
 impl Palette {
     pub fn colors(&self) -> [C; COUNT] {
         let mut values = match self.preset {
+            // Neutral shell chrome and syntax. Keep ANSI hues distinct for
+            // diagnostics, diffs and interactive programs using indexed color.
+            MONO => [
+                0x292929, 0xd98989, 0x98b99d, 0xcbb188, 0x91aac9, 0xb7a1c4, 0x8db8b8, 0xbdbdbd,
+                0x858585, 0xe9a7a7, 0xb4d0b6, 0xdec7a0, 0xb2c6de, 0xd2bbd9, 0xacd0d0, 0xe4e4e4,
+                0xc6c6c6, 0x111111, 0xd7d7d7, 0x414141, 0xbdbdbd, 0xa2a2a2, 0xdfdfdf, 0xacacac,
+                0xc3c3c3, 0x969696,
+            ],
             1 => [
                 0x282238, 0xff7897, 0x93e2c1, 0xfacb86, 0x90adff, 0xd1a5ff, 0x7adce7, 0xdcd6ed,
                 0x817699, 0xffa3ba, 0xb7f9d6, 0xffe6af, 0xb8caff, 0xecc3ff, 0xaff6f9, 0xffffff,

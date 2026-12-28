@@ -90,7 +90,7 @@ fn pane_strip(
     }
     let profile = &tab.panes[index].session.profile;
     let clip = ui.painter_at(body);
-    badge(&clip, body.left_center() + vec2(16., 0.), profile, t.panel);
+    badge(&clip, body.left_center() + vec2(16., 0.), profile, t);
     label(
         &clip,
         body.left_center() + vec2(32., 0.),
@@ -484,7 +484,11 @@ impl Tab {
         ]
     }
     pub(super) fn tint(&self, t: Theme) -> C {
-        let color = Self::colors(t)[self.color.unwrap_or(self.id as usize) % 5];
+        if t.mono && self.color.is_none() {
+            return t.accent_text;
+        }
+        let colors = Self::colors(t);
+        let color = colors[self.color.unwrap_or(self.id as usize) % colors.len()];
         t.readable(color)
     }
     fn remove(&mut self, idx: usize) -> Pane {

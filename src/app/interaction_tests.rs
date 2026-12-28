@@ -234,7 +234,8 @@ fn color_scopes_edit_and_reset_independent_backgrounds() {
         ui.frame(vec![Event::Paste("#203148".into())]);
         let panel = Some(palette::rgb(0x203148));
         assert_eq!(
-            ui.app.settings.interface[0].background, panel,
+            ui.app.settings.interface[palette::MONO_UI].background,
+            panel,
             "width {width}, HEX {:?}",
             ui.app.hex
         );
@@ -258,10 +259,13 @@ fn color_scopes_edit_and_reset_independent_backgrounds() {
             "width {width}, HEX {:?}",
             ui.app.hex
         );
-        assert_eq!(ui.app.settings.interface[0].background, panel);
+        assert_eq!(
+            ui.app.settings.interface[palette::MONO_UI].background,
+            panel
+        );
         let shown = ui.click(interface);
         ui.click(reset(&shown));
-        assert_eq!(ui.app.settings.interface[0].background, None);
+        assert_eq!(ui.app.settings.interface[palette::MONO_UI].background, None);
         assert_eq!(
             ui.app.settings.colors.colors()[palette::BACKGROUND],
             background
@@ -270,6 +274,40 @@ fn color_scopes_edit_and_reset_independent_backgrounds() {
         ui.click(reset(&shown));
         assert_eq!(ui.app.settings.colors, default);
         assert!(ui.app.save_at.is_some());
+    }
+}
+
+#[test]
+fn applying_mono_to_both_scopes_is_explicit_and_preserves_edits() {
+    use crate::i18n::tr;
+    for (scope, action) in [
+        ("Terminal area", "Use Mono for interface too"),
+        ("Velox interface", "Use Mono for terminal too"),
+    ] {
+        let mut ui = UiTest::new();
+        ui.app.settings = Settings::parse(
+            "theme=0\npalette=4\nui.0.accent=#204060\ncolor.4.17=#123456\nmotion=false",
+        );
+        let colors = ui.app.settings.colors.overrides;
+        let interface = ui.app.settings.interface;
+        ui.app.toggle(Panel::Settings);
+        ui.app.page = Page::Colors;
+        let first = ui.frame(vec![]);
+        let click = |out: &FullOutput, name| text_at(out, tr(name)).unwrap() + vec2(5., 5.);
+        let selected = ui.click(click(&first, scope));
+        let one = ui.click(click(&selected, "Mono"));
+        let prefs = &ui.app.settings;
+        assert_ne!(
+            prefs.theme == palette::MONO_UI,
+            prefs.colors.preset == palette::MONO
+        );
+        ui.click(click(&one, action));
+        let both = ui.frame(vec![]);
+        assert!(text_at(&both, tr(action)).is_none());
+        assert_eq!(ui.app.settings.theme, palette::MONO_UI);
+        assert_eq!(ui.app.settings.colors.preset, palette::MONO);
+        assert_eq!(ui.app.settings.colors.overrides, colors);
+        assert_eq!(ui.app.settings.interface, interface);
     }
 }
 
@@ -440,7 +478,7 @@ fn settings_search_targets_a_color_without_applying_a_theme() {
         ui.frame(vec![Event::Text(query.into())]);
         assert!(ui.app.page == Page::Colors, "{query}");
         assert_eq!(ui.app.swatch, expected);
-        assert_eq!(ui.app.settings.theme, 0);
+        assert_eq!(ui.app.settings.theme, palette::MONO_UI);
         assert_eq!(ui.app.settings.colors, palette::Palette::default());
     }
 }
@@ -496,7 +534,7 @@ fn picker_keeps_hue_on_gray_and_closes_without_leaving_settings() {
     let open = text_at(&initial, "HEX").unwrap() + vec2(-40., 6.);
     let default = ui.app.settings.colors;
     let mut gray = default;
-    gray.overrides[0][palette::BACKGROUND] = Some(C::from_rgb(120, 120, 120));
+    gray.overrides[gray.preset][palette::BACKGROUND] = Some(C::from_rgb(120, 120, 120));
     ui.app.settings.colors = gray;
     ui.click(open);
     ui.frame(vec![]);

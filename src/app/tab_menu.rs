@@ -369,7 +369,7 @@ impl Velox {
                             if tab.group() {
                                 icon(p, Icon::Stack, glyph, tab.tint(t));
                             } else {
-                                badge(p, glyph, &s.profile, t.panel);
+                                badge(p, glyph, &s.profile, t);
                             }
                             let mut detail = s.profile.name.to_owned();
                             if let Some(dir) = &s.directory {

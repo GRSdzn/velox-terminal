@@ -66,7 +66,10 @@ fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, settings: &Settings, t
         Stroke::new(if selected { 1.6_f32 } else { 1.0_f32 }, frame),
         StrokeKind::Inside,
     );
-    let origin = r.min + vec2(12., 13.);
+    let compact = r.width() < 94.;
+    let inset = if compact { 8. } else { 12. };
+    let origin = r.min + vec2(inset, 13.);
+    let scale = ((r.width() - inset - 24.) / 50.).clamp(0., 1.);
     for (x, y, w, c) in [
         (0., 0., 12., style.accent),
         (16., 0., 27., style.text),
@@ -74,14 +77,17 @@ fn theme_tile(ui: &Ui, r: Rect, index: usize, name: &str, settings: &Settings, t
         (37., 8., 13., style.accent),
         (0., 16., 20., style.muted),
     ] {
-        p.rect_filled(Rect::from_min_size(origin + vec2(x, y), vec2(w, 3.)), 2., c);
+        p.rect_filled(
+            Rect::from_min_size(origin + vec2(x * scale, y), vec2(w * scale, 3.)),
+            2.,
+            c,
+        );
     }
-    label(
-        p,
-        r.left_bottom() + vec2(12., -17.),
-        Align2::LEFT_CENTER,
+    crate::ui::short_label(
+        ui,
+        r.shrink2(vec2(inset, 0.)).with_min_y(r.bottom() - 34.),
         name,
-        13.,
+        if compact { 12. } else { 13. },
         style.text,
     );
     if selected {
@@ -129,7 +135,12 @@ impl Velox {
                     space.min(228. + 54. * self.spaces.saved.len().clamp(1, 4) as f32),
                 ),
                 Panel::Commands | Panel::Suggestions => (
-                    478_f32.min(screen.width() - 20.),
+                    (if panel == Panel::Suggestions {
+                        580_f32
+                    } else {
+                        478_f32
+                    })
+                    .min(screen.width() - 20.),
                     space.min(66. + self.command_rows as f32 * 35.),
                 ),
                 Panel::Quick => (368., space.min(265.)),
@@ -249,7 +260,7 @@ impl Velox {
                     let r = row(ui, 36.);
                     let hit = item(ui, ui.id().with(("profile", i)), r, false, t);
                     let p = ui.painter();
-                    badge(p, r.left_center() + vec2(18., 0.), profile, t.panel);
+                    badge(p, r.left_center() + vec2(18., 0.), profile, t);
                     label(
                         p,
                         r.left_center() + vec2(38., 0.),

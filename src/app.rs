@@ -102,6 +102,7 @@ pub struct Velox {
     command_query: String,
     command_index: usize,
     command_rows: usize,
+    completion_key: Option<Key>,
     window: crate::window::Window,
     save_at: Option<std::time::Instant>,
     next_id: u64,
@@ -163,6 +164,7 @@ impl Velox {
             command_query: String::new(),
             command_index: 0,
             command_rows: 9,
+            completion_key: None,
             window: Default::default(),
             save_at: None,
             next_id: 0,
@@ -884,80 +886,66 @@ mod tests {
         app.profiles[id].args = &["/d"];
         app.open(&ctx, id, None);
         render(&ctx, &mut app, vec![]);
-        let wait = |app: &mut Velox, text: &str| {
-            for _ in 0..200 {
-                if app
-                    .active()
-                    .unwrap()
-                    .session
-                    .parser
-                    .lock()
-                    .unwrap()
-                    .screen()
-                    .contents()
-                    .contains(text)
+        let wait = |app: &mut Velox, expected: &str| {
+            let session = &app.active().unwrap().session;
+            for _ in 0..250 {
+                if crate::hints::prompt(session.parser.lock().unwrap().screen(), "CMD")
+                    .is_some_and(|p| p.prefix == expected)
                 {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
-            panic!("missing {text}");
+            panic!("missing CMD input {expected:?}");
         };
-        wait(&mut app, ">");
+        let tap = |key, modifiers| {
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                })
+                .to_vec()
+        };
+
+        wait(&mut app, "");
         render(&ctx, &mut app, vec![Event::Text("git st".into())]);
         wait(&mut app, "git st");
         render(&ctx, &mut app, vec![]);
         assert_eq!(app.active().unwrap().hint.as_ref().unwrap().suffix, "atus");
-        render(
-            &ctx,
-            &mut app,
-            vec![Event::Key {
-                key: Key::ArrowRight,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-        );
+        render(&ctx, &mut app, tap(Key::ArrowRight, Modifiers::NONE));
         wait(&mut app, "git status");
-        let p = app.active().unwrap().session.parser.lock().unwrap();
-        assert!(p.screen().contents().ends_with("git status"));
-        drop(p);
-        let key = |key, modifiers| Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers,
-        };
-        app.active().unwrap().send(vec![27]);
-        for _ in 0..200 {
-            if !app
-                .active()
-                .unwrap()
-                .session
-                .parser
-                .lock()
-                .unwrap()
-                .screen()
-                .contents()
-                .contains("git status")
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+
+        for (filter, accept, expected) in [
+            ("diff", Key::Enter, "git diff"),
+            ("ыефегы", Key::Tab, "git status"),
+        ] {
+            app.active().unwrap().send(vec![27]);
+            wait(&mut app, "");
+            render(&ctx, &mut app, vec![Event::Text("gi".into())]);
+            wait(&mut app, "gi");
+            render(&ctx, &mut app, vec![]);
+            render(&ctx, &mut app, tap(Key::ArrowRight, Modifiers::CTRL));
+            wait(&mut app, "git ");
+            render(&ctx, &mut app, tap(Key::Space, Modifiers::CTRL));
+            render(&ctx, &mut app, vec![]);
+            assert!(app.panel == Some(Panel::Suggestions));
+            render(&ctx, &mut app, vec![Event::Text(filter.into())]);
+            assert_eq!(app.command_query, filter);
+            let mut keys = tap(accept, Modifiers::NONE);
+            let release = keys.pop().unwrap();
+            render(&ctx, &mut app, keys.clone());
+            assert!(app.panel.is_none());
+            wait(&mut app, expected);
+            assert_eq!(app.completion_key, Some(accept));
+            render(&ctx, &mut app, keys);
+            assert_eq!(app.completion_key, Some(accept));
+            render(&ctx, &mut app, vec![release]);
+            assert!(app.completion_key.is_none());
+            wait(&mut app, expected);
         }
-        render(&ctx, &mut app, vec![Event::Text("git ".into())]);
-        wait(&mut app, "git ");
-        render(&ctx, &mut app, vec![key(Key::Space, Modifiers::CTRL)]);
-        render(&ctx, &mut app, vec![]);
-        assert!(app.panel == Some(Panel::Suggestions));
-        render(&ctx, &mut app, vec![Event::Text("diff".into())]);
-        render(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
-        assert!(app.panel.is_none());
-        wait(&mut app, "git diff");
-        let p = app.active().unwrap().session.parser.lock().unwrap();
-        assert!(p.screen().contents().ends_with("git diff"));
     }
 
     #[test]

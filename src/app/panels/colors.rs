@@ -34,11 +34,9 @@ impl Swatch {
             "Interface background",
             "Interface theme",
             "Velox interface",
-            "Graphite",
-            "Dusk",
-            "Ocean",
         ]
         .into_iter()
+        .chain(palette::INTERFACES)
         .any(matches)
         {
             return Some(Self::InterfaceBackground);
@@ -162,11 +160,23 @@ impl Velox {
     }
 
     fn palette_tiles(&mut self, ui: &mut Ui, t: Theme) -> bool {
-        let r = row(ui, 58.);
-        let w = (r.width() + 6.) / palette::NAMES.len() as f32;
+        let columns = if ui.available_width() < 426. {
+            3
+        } else {
+            palette::ORDER.len()
+        };
+        let rows = palette::ORDER.len().div_ceil(columns);
+        let r = row(ui, 64. * rows as f32 - 6.);
+        let w = (r.width() + 6.) / columns as f32;
         let mut changed = false;
-        for (i, key) in palette::NAMES.iter().enumerate() {
-            let tile = box_at(r.left() + w * i as f32, r.top(), w - 6., r.height());
+        for (pos, i) in palette::ORDER.into_iter().enumerate() {
+            let key = palette::NAMES[i];
+            let tile = box_at(
+                r.left() + w * (pos % columns) as f32,
+                r.top() + 64. * (pos / columns) as f32,
+                w - 6.,
+                58.,
+            );
             let hit = ui
                 .interact(tile, ui.id().with(("preset", i)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -194,10 +204,17 @@ impl Velox {
             );
             let strip = tile.shrink2(vec2(9., 0.));
             let step = strip.width() / 4.;
-            for (j, index) in [palette::ACCENT, palette::COMMAND, palette::OPTION, 5]
-                .iter()
-                .enumerate()
-            {
+            let swatches = if i == palette::MONO {
+                [
+                    palette::SELECTION,
+                    palette::OPERATOR,
+                    palette::TEXT,
+                    palette::COMMAND,
+                ]
+            } else {
+                [palette::ACCENT, palette::COMMAND, palette::OPTION, 5]
+            };
+            for (j, index) in swatches.iter().enumerate() {
                 p.rect_filled(
                     box_at(
                         strip.left() + step * j as f32 + 1.,
@@ -214,7 +231,7 @@ impl Velox {
                 tile.center() + vec2(0., 10.),
                 Align2::CENTER_CENTER,
                 tr(key),
-                12.5,
+                if tile.width() < 76. { 11.5 } else { 12.5 },
                 if active { t.accent_text } else { t.text },
             );
         }
@@ -315,13 +332,39 @@ impl Velox {
     }
 
     fn presets(&mut self, ui: &mut Ui, t: Theme) -> bool {
-        if self.swatch.interface() {
-            caption(ui, tr("Interface theme"), t);
+        let interface = self.swatch.interface();
+        let header = ui.available_rect_before_wrap();
+        caption(
+            ui,
+            if interface {
+                tr("Interface theme")
+            } else {
+                tr("Terminal palette")
+            },
+            t,
+        );
+        let mut changed = if interface {
             self.theme_tiles(ui, t)
         } else {
-            caption(ui, tr("Terminal palette"), t);
             self.palette_tiles(ui, t)
+        };
+        // Keep the two scopes independent unless explicitly linked by the user.
+        let mono_ui = self.settings.theme == palette::MONO_UI;
+        let mono_shell = self.settings.colors.preset == palette::MONO;
+        if mono_ui != mono_shell && mono_ui == interface {
+            let action = if interface {
+                tr("Use Mono for terminal too")
+            } else {
+                tr("Use Mono for interface too")
+            };
+            let rect = box_at(header.right() - 172., header.top() + 2., 172., 26.);
+            if button(ui, rect, action, t, false) {
+                self.settings.theme = palette::MONO_UI;
+                self.settings.colors.preset = palette::MONO;
+                changed = true;
+            }
         }
+        changed
     }
 
     pub(super) fn palette_ui(&mut self, ui: &mut Ui, t: Theme, side_editor: bool, compact: bool) {

@@ -175,31 +175,32 @@ pub fn current_notes() -> &'static str {
     // Only show a translation written for this version. New builds fall back
     // to the entry packaged from CHANGELOG.md until translations are ready.
     match (VERSION, crate::i18n::language()) {
-        ("0.3.3", 0) => concat!(
-            "## Отдельные цвета терминала и Velox\n",
-            "- В настройках откройте «Цвета» и выберите «Фон терминала» или «Фон Velox». ",
-            "Используйте палитру, HEX или ползунки RGB. Сброс рядом с полем меняет только выбранный цвет.\n",
-            "- У терминала и интерфейса теперь свои акценты. Подписи и значки подстраиваются под светлый или тёмный фон Velox.\n",
-            "- Смена темы интерфейса сохраняет палитру терминала. Импорт и сброс палитры не меняют интерфейс. ",
-            "При экспорте настроек сохраняются оба набора цветов.\n",
-            "## Другие исправления с версии 0.3.1\n",
-            "- Исправлено исчезновение первого символа при вводе в консольных приложениях.\n",
-            "- Разделы настроек открываются без скачков ширины и случайной прокрутки при быстрых щелчках.\n",
-            "- В развёрнутом и полноэкранном окне вкладку можно выбрать или перетащить от верхнего края экрана. ",
-            "Щелчок над крестиком выбирает вкладку."
+        ("0.4.0", 0) => concat!(
+            "## Вкладки и группы\n",
+            "- Ctrl+Shift+A открывает поиск по названию, номеру и папке. Вкладку настроек можно перемещать.\n",
+            "- Выделите вкладки с Ctrl и откройте контекстное меню, чтобы собрать группу или разложить сеансы сеткой. ",
+            "Доступны два ряда, компактный режим, гармошка и боковая панель с любой стороны.\n",
+            "## Локальные подсказки\n",
+            "- Включите подсказки через Ctrl+Alt+H. Стрелка вправо дополняет команду, Ctrl+→ добавляет одно слово.\n",
+            "- Ctrl+Space открывает поиск. Tab и Enter вставляют вариант без запуска. Фильтр понимает английские слова, набранные в русской раскладке.\n",
+            "- Добавлены параметры Git и Cargo, пути в нескольких аргументах и имена скриптов из package.json.\n",
+            "## Оформление\n",
+            "- Тема «Моно» включена при первом запуске. Сохранённые цвета остаются прежними. ",
+            "В разделе «Цвета» можно применить тему к терминалу и интерфейсу по отдельности или вместе.\n",
+            "- Исправлены переходы между темами, контраст выделения и импорт настроек из версии 0.3.3."
         ),
-        ("0.3.3", 2) => concat!(
-            "## Colores independientes para el terminal y Velox\n",
-            "- En Ajustes → Colores, selecciona Fondo del terminal o Fondo de Velox. ",
-            "Usa el selector, escribe un valor hexadecimal o ajusta los canales RGB. Puedes restaurar cada color por separado.\n",
-            "- El terminal y la interfaz tienen acentos independientes. El texto y los iconos se adaptan al fondo claro u oscuro de Velox.\n",
-            "- Cambiar de tema conserva la paleta del terminal. Importar o restaurar una paleta mantiene el aspecto de la interfaz. ",
-            "Al exportar los ajustes se guardan ambos conjuntos de colores.\n",
-            "## Otras correcciones desde la versión 0.3.1\n",
-            "- Se corrigió la desaparición del primer carácter en aplicaciones de consola.\n",
-            "- Las secciones de ajustes se abren sin saltos de anchura ni desplazamientos al hacer clic rápidamente.\n",
-            "- En ventanas maximizadas y a pantalla completa, puedes seleccionar o arrastrar una pestaña desde el borde superior de la pantalla. ",
-            "Un clic por encima del botón de cierre selecciona la pestaña."
+        ("0.4.0", 2) => concat!(
+            "## Pestañas y grupos\n",
+            "- Ctrl+Mayús+A busca por nombre, número o carpeta. Puedes mover la pestaña de ajustes.\n",
+            "- Selecciona pestañas con Ctrl y abre el menú contextual para agruparlas o distribuirlas en una cuadrícula. ",
+            "Elige dos filas, modo compacto, acordeón o una barra lateral a la izquierda o a la derecha.\n",
+            "## Sugerencias locales\n",
+            "- Actívalas con Ctrl+Alt+H. La flecha derecha completa la orden y Ctrl+→ añade una palabra.\n",
+            "- Ctrl+Espacio abre la búsqueda. Tab o Intro insertan la opción sin ejecutarla. El filtro reconoce palabras inglesas escritas con el teclado ruso.\n",
+            "- Se incluyen opciones de Git y Cargo, rutas en varios argumentos y nombres de scripts de package.json.\n",
+            "## Apariencia\n",
+            "- Mono es el tema inicial. Se conservan tus colores. En Colores puedes elegir Mono para el terminal, la interfaz o ambos.\n",
+            "- Se han corregido las transiciones, el contraste de la selección y la importación de ajustes de la versión 0.3.3."
         ),
         _ => changelog(include_str!("../CHANGELOG.md"), VERSION).unwrap_or_default(),
     }

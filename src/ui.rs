@@ -28,7 +28,7 @@ fn contrast(a: C, b: C) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn ink(background: C) -> C {
+pub(crate) fn ink(background: C) -> C {
     if luminance(background) > 0.179 {
         C::BLACK
     } else {
@@ -108,30 +108,102 @@ impl Theme {
         ctx.animate_value_with_time(id, x, 0.10)
     }
     pub fn animated(ctx: &Context, settings: &Settings) -> Self {
-        let scheme = |index| Self {
+        // Blend directly from the last rendered frame, even when the user
+        // changes direction before the previous transition finishes.
+        #[derive(Clone, Copy)]
+        struct Transition {
+            index: usize,
+            start: f64,
+            from: Theme,
+            shown: Theme,
+        }
+        let target = Self {
             motion: settings.motion,
-            ..Self::interface(index, settings.interface[index])
+            ..Self::interface(settings.theme, settings.interface[settings.theme])
         };
-        if !settings.motion {
-            return scheme(settings.theme);
+        let id = Id::new("interface-transition");
+        let now = ctx.input(|i| i.time);
+        let mut state = ctx
+            .data(|d| d.get_temp::<Transition>(id))
+            .unwrap_or(Transition {
+                index: settings.theme,
+                start: now - 1.,
+                from: target,
+                shown: target,
+            });
+        if state.index != settings.theme {
+            state.index = settings.theme;
+            state.start = now;
+            state.from = state.shown;
         }
-        let mut result = scheme(0);
-        for i in [1, 2] {
-            let f = result.fade(ctx, Id::new(("scheme", i)), settings.theme == i, 0.2);
-            if f == 0. {
-                continue;
-            }
-            let b = scheme(i);
-            result.base = mix(result.base, b.base, f);
-            result.panel = mix(result.panel, b.panel, f);
-            result.accent = mix(result.accent, b.accent, f);
-            result.accent_text = mix(result.accent_text, b.accent_text, f);
-            result.active = mix(result.active, b.active, f);
-            result.text = mix(result.text, b.text, f);
-            result.muted = mix(result.muted, b.muted, f);
+        let a = state.from;
+        let progress = ((now - state.start) / 0.12).clamp(0., 1.) as f32;
+        // Don't fade light text through a light surface when switching polarity.
+        if target.motion && progress < 1. && ink(a.panel) == ink(target.panel) {
+            let f = progress * progress * (3. - 2. * progress);
+            state.shown = Self {
+                base: mix(a.base, target.base, f),
+                panel: mix(a.panel, target.panel, f),
+                active: mix(a.active, target.active, f),
+                accent: mix(a.accent, target.accent, f),
+                accent_text: mix(a.accent_text, target.accent_text, f),
+                text: mix(a.text, target.text, f),
+                muted: mix(a.muted, target.muted, f),
+                ..target
+            };
+            ctx.request_repaint();
+        } else {
+            state.shown = target;
+            state.start = now - 1.;
         }
-        result
+        ctx.data_mut(|d| d.insert_temp(id, state));
+        state.shown
     }
+}
+
+#[test]
+fn mono_labels_stay_readable_and_diagnostics_keep_color() {
+    use crate::palette;
+    let settings = Settings::parse("");
+    let t = Theme::interface(settings.theme, settings.interface[settings.theme]);
+    let gray = |c: C| c.r() == c.g() && c.g() == c.b();
+    for bg in [t.panel, t.surface(), t.active] {
+        assert!(gray(bg));
+        for fg in [t.text, t.muted, t.accent_text] {
+            assert!(gray(fg) && contrast(bg, fg) >= 4.5);
+        }
+    }
+    let colors = settings.colors.colors();
+    assert!(colors[palette::TEXT..].iter().copied().all(gray));
+    assert!(colors[1].r() > colors[1].g() && colors[2].g() > colors[2].r());
+    for fg in &colors[palette::PROMPT..] {
+        assert!(contrast(*fg, colors[palette::BACKGROUND]) >= 4.5);
+    }
+}
+
+#[test]
+fn theme_transition_tracks_the_last_visible_frame() {
+    let ctx = Context::default();
+    let frame = |time, settings: &Settings| {
+        let mut accent = C::TRANSPARENT;
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| accent = Theme::animated(ctx, settings).accent);
+        accent
+    };
+    let mono = Settings::parse("");
+    let dusk = Settings::parse("theme=1");
+    let a = Theme::new(mono.theme).accent;
+    let b = Theme::new(dusk.theme).accent;
+    assert_eq!(frame(0., &mono), a);
+    assert_eq!(frame(1., &dusk), a);
+    let halfway = frame(1.06, &dusk);
+    assert_eq!(halfway, mix(a, b, 0.5));
+    assert_eq!(frame(1.07, &mono), halfway);
+    assert_eq!(frame(1.2, &mono), a);
+    assert_eq!(frame(1.21, &Settings::parse("theme=1\nmotion=false")), b);
 }
 
 #[test]
@@ -393,9 +465,14 @@ pub fn tool(
     hit.on_hover_text(tip)
 }
 
-pub fn badge(p: &Painter, at: Pos2, profile: &Profile, bg: C) {
+pub fn badge(p: &Painter, at: Pos2, profile: &Profile, t: Theme) {
+    let bg = t.panel;
     let [r, g, b] = profile.color;
-    let col = C::from_rgb(r, g, b);
+    let col = if t.mono {
+        mix(t.muted, t.text, 0.5)
+    } else {
+        t.readable(C::from_rgb(r, g, b))
+    };
     let stroke = Stroke::new(1.65_f32, bg);
     let line = |x, y, xx, yy| {
         p.line_segment([at + vec2(x, y), at + vec2(xx, yy)], stroke);

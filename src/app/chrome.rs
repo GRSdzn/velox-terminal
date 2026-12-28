@@ -599,7 +599,7 @@ impl Velox {
                 space.min.x += 32.;
             }
         } else if mini {
-            badge(p, r.center(), &tab.pane().session.profile, t.panel);
+            badge(p, r.center(), &tab.pane().session.profile, t);
             p.circle_filled(r.right_top() + vec2(-6., 6.), 2., t.accent_text);
         } else if dense && show_end && r.width() < 113. {
             space.min.x += 9.;
@@ -614,12 +614,7 @@ impl Velox {
             );
             space.min.x += 26.;
         } else {
-            badge(
-                p,
-                pos2(r.left() + 17., mid),
-                &tab.pane().session.profile,
-                t.panel,
-            );
+            badge(p, pos2(r.left() + 17., mid), &tab.pane().session.profile, t);
             space.min.x += 32.;
         }
         let name = self.tab_caption(i);

@@ -89,7 +89,11 @@ Workspaces live in `velox.workspaces.json` beside the executable. Session restor
 
 Suggestions are off by default. Press **Ctrl+Alt+H** to turn them on. Type `git st` and press **Right** to complete `git status`. Press **Enter** to run it. When enabled, Velox reads the visible prompt and checks local project markers, paths and Git refs in the background. The completion engine keeps no command history and makes no network requests.
 
-With suggestions enabled, standard PowerShell and CMD prompts support project and branch detection. Git Bash and WSL support the built-in command dictionary. Custom prompts and wrapped commands may prevent suggestions. Press **Ctrl+Space** to [browse completions](completions.png). Filter the list, move with the arrow keys and press **Enter** to insert the selected text.
+In v0.4.0, use **Ctrl+Right** for one word or **Esc** to dismiss. Try `cargo test --rel` or `git status --sh`. A suggestion that would run past the right edge appears next to the cursor. Press **Ctrl+Space** to [browse completions](completions.png). Filter by command or description, use the arrows to select a match and press **Tab** or **Enter** to insert it. Outside the menu, **Tab** still goes to your shell.
+
+With standard PowerShell and CMD prompts, try `git switch fe` for local branches, `git add README.md sr` for another path or `npm run ` for script names from a local `package.json`. The latter also works with pnpm, Yarn and Bun. Velox reads script names without running them. For paths with spaces, start the argument with a double quote. PowerShell also supports single quotes and escaped spaces.
+
+Git Bash and WSL support the built-in command dictionary. Custom prompts and commands that wrap off the screen may prevent suggestions.
 
 | [Four-pane grid](grid.png) | [General settings and language](appearance.png) |
 | --- | --- |
@@ -98,6 +102,8 @@ With suggestions enabled, standard PowerShell and CMD prompts support project an
 ## Make it yours
 
 Press **Ctrl+,** to open Settings at the end of the tab bar. Drag it to a new position, including in the sidebar. **Ctrl+1…9** follows the order in **Ctrl+Shift+A**. Closing Settings resets its position. Switch to a shell with **Ctrl+Tab** and come back without losing your settings search. Use **General** to export or import a JSON file with preferences, colors and shortcuts. The UI language, custom font path, global shortcut activation and session restoration stay local. Importing requires confirmation.
+
+On first launch, builds from source use [Mono](mono.png). Paths and commands use shades of gray, with muted ANSI colors for diagnostics. To switch an existing profile, choose **Terminal area → Mono** and click **Use Mono for interface too**. Edits to other palettes are preserved.
 
 In **Settings → Colors**, choose **Terminal area** for the shell or **Velox interface** for tabs, menus and controls. Click a command, the cursor or the background in the sample to select that color. The editor names the element and explains where the color appears. Pick a swatch, paste a hex value such as `#201A31` or change the RGB values. **Reset** affects only the selected color.
 

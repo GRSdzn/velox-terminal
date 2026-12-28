@@ -60,13 +60,14 @@ impl Sample {
             colors[TEXT],
         );
         self.regions.push((line, Terminal(TEXT)));
-        let file = p.layout_no_wrap("README.md".into(), FontId::monospace(size), colors[TEXT]);
+        let selection_ink = crate::ui::ink(colors[SELECTION]);
+        let file = p.layout_no_wrap("README.md".into(), FontId::monospace(size), selection_ink);
         let selection = Rect::from_center_size(
             line.right_center() + vec2(11. + file.size().x / 2., 0.),
             file.size(),
         );
         p.rect_filled(selection.expand2(vec2(2., 1.)), 2., colors[SELECTION]);
-        p.galley(selection.min, file, colors[TEXT]);
+        p.galley(selection.min, file, selection_ink);
         self.regions
             .push((selection.expand(2.), Terminal(SELECTION)));
 

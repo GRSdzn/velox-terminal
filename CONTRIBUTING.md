@@ -27,7 +27,7 @@ For a project on drive D, the optional [GNU setup](setup.cmd) installs Rust unde
 | --- | --- |
 | Tabs and split panes | [Window controls](src/app/chrome.rs) and [layouts](src/app/workspace.rs) |
 | Shell input and output | [Key encoding](src/input.rs), [ConPTY sessions](src/session.rs) and [rendering](src/view.rs) |
-| Local suggestions | [Command list](src/hints.rs) and [project detection](src/project.rs) |
+| Local suggestions | [Prompt and command matching](src/hints.rs), [flags](src/hints/catalog.rs), [project detection](src/project.rs) and [completion menu](src/app/panels/launcher.rs) |
 | Settings and language | [Preferences](src/config.rs) and [translations](src/i18n.rs) |
 | Colors and themes | [Color editor](src/app/panels/colors.rs), [terminal palettes](src/palette.rs) and [interface themes](src/ui.rs) |
 
@@ -49,6 +49,7 @@ Keep the pull request focused. Describe what changed for the user and how you ch
 
 ## Package a release
 
-1. Update the version in `Cargo.toml`, `Cargo.lock` and [the installer](installer/velox.nsi). Put a `# Velox Terminal vX.Y.Z` section at the top of [CHANGELOG.md](CHANGELOG.md) and update all three download links in [README.md](README.md).
+1. Update the version in `Cargo.toml`, `Cargo.lock` and [the installer](installer/velox.nsi). Put a `# Velox Terminal vX.Y.Z` section at the top of [CHANGELOG.md](CHANGELOG.md) and keep the [README](README.md) download links on the published release until the new files are available.
 2. Run the checks and build the release binary. With NSIS 3 on PATH, run `.\scripts\package.ps1`. The [packaging script](scripts/package.ps1) writes the installer, portable ZIP, checksums and release notes to `dist\vX.Y.Z`.
 3. Check both downloads and the hashes in `SHA256SUMS.txt`. After the Windows build passes, tag the tested commit. Use `RELEASE_NOTES.md` for the release description. Attach the installer, ZIP and checksums with the generated names so the in-app updater can find them.
+4. Verify the downloads on GitHub, then update the installer, ZIP and checksum links in the README and remove the source-only version notice.

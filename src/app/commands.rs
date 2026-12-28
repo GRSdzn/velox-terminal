@@ -151,6 +151,10 @@ impl Velox {
             }
             Hints => {
                 self.settings.hints = !self.settings.hints;
+                if let Some(pane) = self.active() {
+                    pane.dismissed = false;
+                    pane.hint = None;
+                }
                 self.save_soon(ctx);
             }
             Find => self.toggle(Panel::Find),
@@ -321,6 +325,20 @@ impl Velox {
         }
         let mut skip_alt_text = false;
         for event in ctx.input(|i| i.events.clone()) {
+            if let Event::Key {
+                key,
+                pressed,
+                repeat,
+                ..
+            } = &event
+            {
+                if self.completion_key == Some(*key) {
+                    if *pressed && *repeat {
+                        continue;
+                    }
+                    self.completion_key = None;
+                }
+            }
             if let Some(a) = chord(&event, mods).and_then(|c| self.settings.keys.lookup(c)) {
                 if matches!(event, Event::Key { repeat: true, .. })
                     && !matches!(
@@ -414,7 +432,11 @@ impl Velox {
                     let lang = self.settings.hints_locale();
                     let hints = self.settings.hints;
                     let Some(pane) = self.active() else { continue };
-                    if hints && m.is_none() && matches!(code, Key::ArrowRight | Key::Escape) {
+                    let word =
+                        code == Key::ArrowRight && m.ctrl && !m.alt && !m.shift && !m.mac_cmd;
+                    if hints
+                        && (word || (m.is_none() && matches!(code, Key::ArrowRight | Key::Escape)))
+                    {
                         if let Some(hint) = pane.hint.take() {
                             let current = crate::hints::prompt(
                                 pane.session.parser.lock().unwrap().screen(),
@@ -424,6 +446,8 @@ impl Velox {
                             if current.as_ref() == Some(&hint) {
                                 if code == Key::Escape {
                                     pane.dismissed = true;
+                                } else if word {
+                                    pane.send(hint.next_word().to_owned());
                                 } else {
                                     pane.send(hint.suffix);
                                 }

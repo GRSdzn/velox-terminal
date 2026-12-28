@@ -65,12 +65,7 @@ impl Velox {
         );
         let mut text = body.with_min_x(r.left() + 9.);
         if body.width() > 98. {
-            badge(
-                p,
-                r.left_center() + vec2(16., 0.),
-                &pane.session.profile,
-                t.panel,
-            );
+            badge(p, r.left_center() + vec2(16., 0.), &pane.session.profile, t);
             text.min.x += 21.;
         }
         if !active && pane.session.unread() {

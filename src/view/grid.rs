@@ -106,6 +106,7 @@ impl Grid {
         let (rows, cols) = (rows.get(), cols.get());
         let colors = &key.colors;
         let default_fg = colors[palette::TEXT];
+        let selection_ink = crate::ui::ink(colors[palette::SELECTION]);
         let default_bg = colors[palette::BACKGROUND];
         screen.set_scrollback(key.first);
         let mut syntax = CommandLine::default();
@@ -159,11 +160,7 @@ impl Grid {
                 }
                 if key.selection.is_some_and(|s| s.contains((row, col))) {
                     bg = colors[palette::SELECTION];
-                    fg = if (bg.r() as i32 * 3 + bg.g() as i32 * 6 + bg.b() as i32) > 1350 {
-                        C::BLACK
-                    } else {
-                        C::WHITE
-                    };
+                    fg = selection_ink;
                 }
                 let next = (fg, bg, cell.underline());
                 if style != next || cell.is_wide() {

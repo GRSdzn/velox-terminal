@@ -1,3 +1,24 @@
+# Velox Terminal v0.4.0
+
+## Tabs and groups
+
+- Press Ctrl+Shift+A to find a tab by name, number or directory. Drag the Settings tab to keep it where you want it.
+- Ctrl-click tabs to select them, then right-click to group them or arrange them in a grid. Choose two rows, compact indicators, an accordion or a sidebar on either side.
+
+## Local completions
+
+- Enable suggestions with Ctrl+Alt+H. Try `git status --sh` or `cargo test --rel`. Right accepts the whole suggestion, Ctrl+Right accepts one word and Esc dismisses it.
+- Press Ctrl+Space to search commands, descriptions, branches and paths. Tab and Enter insert the selection without running it. The filter also recognizes English keys typed with a Russian keyboard layout.
+- PowerShell and CMD can complete later path arguments and local package.json script names. Velox reads script names without running the scripts.
+
+## Mono and settings
+
+- New installations start with the Mono interface and terminal palette. Existing color choices stay in place. Apply Mono to either area or both in Settings → Colors.
+- Theme transitions start from the last visible frame. The color preview uses the same selection contrast as the terminal.
+- Settings exports from 0.3.3 can be imported with their custom colors and shortcuts.
+
+---
+
 # Velox Terminal v0.3.3
 
 ## Independent colors for Velox and the terminal

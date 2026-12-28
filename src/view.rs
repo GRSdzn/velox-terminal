@@ -11,6 +11,7 @@ use vt100::{Color, Screen};
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub mono: bool,
     pub motion: bool,
     pub base: C,
     pub panel: C,
@@ -24,12 +25,14 @@ pub struct Theme {
 impl Theme {
     pub fn new(id: usize) -> Self {
         let [base, panel, active, accent, text, muted] = match id {
+            palette::MONO_UI => [0x111111, 0x0d0d0d, 0x272727, 0xd4d4d4, 0xd0d0d0, 0x989898],
             1 => [0x191622, 0x13101b, 0x342c47, 0xc3a0ff, 0xf3edff, 0xb4a9cc],
             2 => [0x101e29, 0x0b1620, 0x20394d, 0x67cfff, 0xdbefff, 0x95b2c8],
             _ => [0x101319, 0x0b0e13, 0x252c38, 0x62e2be, 0xe0e6f0, 0x99a6ba],
         }
         .map(rgb);
         Self {
+            mono: id == palette::MONO_UI,
             motion: true,
             base,
             panel,
@@ -158,6 +161,7 @@ pub struct Pane {
     mouse: mouse::Mouse,
     pub project: crate::project::Project,
     pub hint: Option<crate::hints::Hint>,
+    hint_blocked_at: Option<u64>,
     pub dismissed: bool,
     pub title: String,
     pub session: Session,
@@ -182,6 +186,7 @@ impl Pane {
             mouse: Default::default(),
             title: String::new(),
             hint: None,
+            hint_blocked_at: None,
             project: Default::default(),
             dismissed: false,
             session,
@@ -203,6 +208,9 @@ impl Pane {
     pub fn send(&mut self, data: impl Into<Vec<u8>>) {
         self.dismissed = false;
         self.hint = None;
+        // A repaint can precede the shell echo. Don't offer the old suffix
+        // again in that frame, especially when Right is held down.
+        self.hint_blocked_at = Some(self.session.revision());
         self.motion = ScrollMotion::default();
         self.selection = None;
         self.last_input = std::time::Instant::now();
@@ -374,7 +382,11 @@ impl Pane {
                 self.session.directory = Some(dir);
             }
         }
-        let show_hint = hints && show_cursor && !self.dismissed && self.selection.is_none();
+        let show_hint = hints
+            && show_cursor
+            && !self.dismissed
+            && self.hint_blocked_at != Some(revision)
+            && self.selection.is_none();
         let prompt = if show_hint {
             crate::hints::prompt(screen, self.session.profile.name)
         } else {
@@ -426,17 +438,34 @@ impl Pane {
                 self.project.refresh(&prompt, ui.ctx());
                 self.hint = crate::hints::suggest(&prompt, &self.project, language);
                 if let Some(hint) = &self.hint {
-                    painter.text(
-                        pos + vec2(0., step.y * 0.5),
-                        Align2::LEFT_CENTER,
-                        &hint.suffix,
-                        font.clone(),
-                        muted,
-                    );
-                    let tip = format!("{}   ·   →", hint.description);
-                    let galley = painter.layout_no_wrap(tip, FontId::proportional(12.), theme.text);
-                    let size = galley.size() + vec2(18., 8.);
+                    let inline = prompt.fits(hint);
+                    if inline {
+                        painter.text(
+                            pos + vec2(0., step.y * 0.5),
+                            Align2::LEFT_CENTER,
+                            &hint.suffix,
+                            font.clone(),
+                            muted,
+                        );
+                    }
+                    let tip = if hint.next_word() != hint.suffix {
+                        format!("{}   ·   →    Ctrl+→", hint.description)
+                    } else {
+                        format!("{}   ·   →", hint.description)
+                    };
                     let bounds = painter.clip_rect();
+                    let galley = if inline {
+                        painter.layout_no_wrap(tip, FontId::proportional(12.), theme.text)
+                    } else {
+                        // Keep the entire suffix visible near the right edge.
+                        painter.layout(
+                            format!("{}{}  →", prompt.command(), hint.suffix),
+                            FontId::monospace(13.),
+                            theme.text,
+                            (bounds.width() - 22.).max(1.),
+                        )
+                    };
+                    let size = galley.size() + vec2(18., 8.);
                     let y = if pos.y + step.y + size.y <= bounds.bottom() {
                         pos.y + step.y
                     } else {
@@ -446,6 +475,8 @@ impl Pane {
                         let at = pos2(pos.x.min(bounds.right() - size.x), y);
                         painter.rect_filled(Rect::from_min_size(at, size), 7., theme.active);
                         painter.galley(at + vec2(9., 4.), galley, theme.text);
+                    } else if !inline {
+                        self.hint = None;
                     }
                 }
             }
@@ -561,7 +592,7 @@ impl Pane {
 #[test]
 fn terminal_palette_and_prompt_detection() {
     let mut scheme = palette::Palette::default();
-    scheme.overrides[0][1] = Some(C::from_rgb(207, 34, 11));
+    scheme.overrides[scheme.preset][1] = Some(C::from_rgb(207, 34, 11));
     let colors = scheme.colors();
     assert_eq!(
         color(Color::Idx(1), C::WHITE, false, &colors),

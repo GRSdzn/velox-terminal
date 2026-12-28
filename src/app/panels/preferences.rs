@@ -796,19 +796,13 @@ impl Velox {
     pub(super) fn theme_tiles(&mut self, ui: &mut Ui, t: Theme) -> bool {
         let mut dirty = false;
         let tiles = row(ui, 68.);
-        let tile = (tiles.width() - 16.) / 3.;
-        for (i, name) in [
-            crate::i18n::tr("Graphite"),
-            crate::i18n::tr("Dusk"),
-            crate::i18n::tr("Ocean"),
-        ]
-        .iter()
-        .enumerate()
-        {
+        let step = (tiles.width() + 8.) / palette::INTERFACE_ORDER.len() as f32;
+        for (pos, i) in palette::INTERFACE_ORDER.into_iter().enumerate() {
+            let name = tr(palette::INTERFACES[i]);
             let rect = box_at(
-                tiles.left() + i as f32 * (tile + 8.),
+                tiles.left() + pos as f32 * step,
                 tiles.top(),
-                tile,
+                step - 8.,
                 68.,
             );
             if theme_tile(ui, rect, i, name, &self.settings, t) && self.settings.theme != i {
@@ -1020,7 +1014,7 @@ impl Velox {
             let r = row(ui, 37.);
             let hit = item(ui, ui.id().with(("default", i)), r, i == default, t);
             let p = ui.painter();
-            badge(p, r.left_center() + vec2(18., 0.), profile, t.panel);
+            badge(p, r.left_center() + vec2(18., 0.), profile, t);
             label(
                 p,
                 r.left_center() + vec2(39., 0.),
@@ -1233,7 +1227,10 @@ impl Velox {
                 &mut s.hint_language,
             );
             ui.add_space(6.);
-            ui.colored_label(t.muted, crate::i18n::tr("→  Complete    ·    Esc  Dismiss"));
+            ui.colored_label(
+                t.muted,
+                crate::i18n::tr("→  Complete    ·    Ctrl+→  Next word    ·    Esc  Dismiss"),
+            );
             ui.colored_label(t.muted, s.keys.tip(Action::Complete));
             ui.add_space(4.);
             ui.colored_label(

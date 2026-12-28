@@ -79,11 +79,17 @@ En **General** puedes importar o exportar los ajustes, los colores y los atajos 
 
 Activa las sugerencias con **Ctrl+Alt+H**. Escribe `git st` y pulsa **→** para completar `git status`. Pulsa **Enter** para ejecutarlo o **Esc** para ocultar la sugerencia. Con el indicador estándar de PowerShell y CMD, Velox detecta el proyecto, la rama Git y las rutas locales. Git Bash y WSL utilizan el diccionario de comandos.
 
-Cambia el idioma en **Ajustes → General**. En **Terminal** puedes elegir el idioma de las sugerencias. Pulsa **Ctrl+Espacio** para filtrarlas y **Enter** para insertar una opción sin ejecutarla. En **Ventana** se ajusta la transparencia. En **Colores → Área del terminal** puedes importar [Aurora](../themes/aurora.json). En **Atajos** puedes reasignar teclas.
+Cambia el idioma en **Ajustes → General**. En **Terminal** puedes elegir el idioma de las sugerencias. En la versión 0.4.0, pulsa **Ctrl+→** para aceptar una palabra o **Ctrl+Espacio** para [filtrar las sugerencias](completions.png). Elige una con las flechas y pulsa **Tab** o **Intro** para insertarla sin ejecutarla. Fuera del menú, **Tab** conserva su función habitual.
+
+Prueba `cargo test --rel`, `git status --sh` o `git add README.md sr`. En PowerShell y CMD, `npm run `, `pnpm run `, `yarn run ` y `bun run ` muestran los nombres de los scripts del archivo local `package.json` sin ejecutarlos.
+
+En **Ventana** se ajusta la transparencia. En **Colores → Área del terminal** puedes importar [Aurora](../themes/aurora.json). En **Atajos** puedes reasignar teclas.
 
 El desenfoque depende de la configuración de Windows.
 
 ## Colores del terminal y de Velox
+
+Al compilar desde el código fuente, Velox se inicia por primera vez con [Mono](mono.png). Las rutas y las órdenes se distinguen por tonos de gris. Los avisos y errores conservan colores suaves. Para cambiar un perfil existente, elige **Área del terminal → Mono** y pulsa **Mono también en interfaz**. Se conservan los cambios de las demás paletas.
 
 En **Ajustes → Colores**, elige **Área del terminal** para las órdenes y su salida o **Interfaz de Velox** para las pestañas, los menús y los controles. Haz clic en una orden, el cursor o el fondo de la vista previa. El editor indica qué elemento has seleccionado y dónde se usa su color. Elige una muestra, pega un valor hexadecimal como `#201A31` o ajusta los valores RGB. **Restaurar** solo afecta a la muestra seleccionada.
 
