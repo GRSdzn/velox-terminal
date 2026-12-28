@@ -11,7 +11,7 @@ PowerShell · CMD · Git Bash · WSL
 [![Latest release](https://img.shields.io/github/v/release/GRSdzn/velox-terminal?label=release&color=5fdcbb)](https://github.com/GRSdzn/velox-terminal/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-91acff)](LICENSE)
 
-**[Windows x64 installer · v0.3.3](https://github.com/GRSdzn/velox-terminal/releases/download/v0.3.3/velox-terminal-0.3.3-windows-x64-setup.exe)** &nbsp; · &nbsp; **[Portable ZIP](https://github.com/GRSdzn/velox-terminal/releases/download/v0.3.3/velox-terminal-0.3.3-windows-x64-portable.zip)** &nbsp; · &nbsp; [SHA-256](https://github.com/GRSdzn/velox-terminal/releases/download/v0.3.3/SHA256SUMS.txt)
+**[Windows x64 installer · v0.4.0](https://github.com/GRSdzn/velox-terminal/releases/download/v0.4.0/velox-terminal-0.4.0-windows-x64-setup.exe)** &nbsp; · &nbsp; **[Portable ZIP](https://github.com/GRSdzn/velox-terminal/releases/download/v0.4.0/velox-terminal-0.4.0-windows-x64-portable.zip)** &nbsp; · &nbsp; [SHA-256](https://github.com/GRSdzn/velox-terminal/releases/download/v0.4.0/SHA256SUMS.txt)
 
 [English guide](docs/guide.en.md) &nbsp; · &nbsp; [Русский](docs/guide.ru.md) &nbsp; · &nbsp; [Español](docs/guide.es.md) &nbsp; · &nbsp; [What's new](CHANGELOG.md)
 
@@ -20,8 +20,6 @@ PowerShell · CMD · Git Bash · WSL
 Drag a tab to the edge of the window to put a test run beside your editor. Drop it on another tab to group the sessions. Pull a pane back into the tab bar when you want the space back.
 
 ![A PowerShell pane running tests moves out of a split into its own tab and back alongside Git output](docs/split-panes.gif)
-
-> **Which version should I use?** The downloads above are the published **v0.3.3** release. [Build v0.4.0 from source](#build-from-source) for the new tab layouts, Mono theme and expanded completions. [See the changes](CHANGELOG.md).
 
 ## Try it in a minute
 
