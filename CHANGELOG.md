@@ -1,3 +1,34 @@
+# Velox Terminal v0.5.0
+
+## Screenshots and chat history
+
+- Paste up to eight pictures into a shell with Ctrl+V. Preview each screenshot, click to copy its path, or press Tab to insert the paths without running a command. Esc removes unused copies.
+- In compatible versions of Codex CLI on Windows, paste an image as a numbered attachment in PowerShell or CMD. Hover over a recognized marker to see its preview and click to copy the PNG path.
+- Scroll through Codex chat history with the mouse wheel when the app redraws its own transcript. Hold Shift to scroll Velox's local buffer.
+
+## Windows and tabs
+
+- Snap Velox beside another window to use square corners. Detach it to restore your rounded corner preference on Windows 10 version 1903 and later.
+- Open another window with Ctrl+Shift+N. Drag live tabs, groups or selected tabs between windows. Right-click a tab to move it to a new window.
+- Change transparency and blur while working. The preview and open terminal windows update without restarting Velox.
+
+## Files and optional Git integration
+
+- The file browser and editor are included with the terminal. Enable Git in Setup or in Settings → General. Choose Velox Max in Setup to select all optional components.
+- Press Ctrl+Alt+E for the keyboard-driven file tree and Ctrl+P to find files. F11 expands the panel with a side-by-side tree and editor on wide screens.
+- Edit multiple files with syntax highlighting, word selection and deletion, block indentation, text search and line navigation. Ctrl+S saves and Ctrl+W closes the active file.
+- Paste into a Markdown document to save a PNG beside the file and insert a relative image link.
+- Press Ctrl+Alt+G for a color-coded commit graph, branch switching and creation, working tree changes and staged diffs. Requires Git for Windows on PATH.
+
+## Update and restart
+
+- Upgrading from 0.4.0 or earlier? Save your work and use the installer or portable ZIP for this release. The new updater is included in 0.5.0.
+- For future releases, choose Settings → Updates → Update and restart. Velox downloads the Windows package, checks its SHA-256 digest and replaces only the app executable.
+- Watch the download progress or cancel it. The original window stays open until the new version has reopened your tabs and local folders.
+- Save your work before updating. Shells start fresh and running commands stop. A manual installer and portable ZIP remain available.
+
+---
+
 # Velox Terminal v0.4.0
 
 ## Tabs and groups

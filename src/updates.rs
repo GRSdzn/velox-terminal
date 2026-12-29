@@ -1,5 +1,8 @@
 //! Manual, per-process update check. Nothing is scheduled or persisted.
 mod http;
+mod install;
+pub(crate) mod restart;
+pub(crate) use install::Installer;
 
 use eframe::egui::Context;
 use serde::Deserialize;
@@ -45,12 +48,13 @@ impl Updates {
         self.error = None;
         self.latest = None;
         let (tx, rx) = mpsc::channel();
+        let viewport_id = ctx.viewport_id();
         let ctx = ctx.clone();
         let worker = std::thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {
                 let _ = tx.send(fetch(http::get, VERSION));
-                ctx.request_repaint();
+                ctx.request_repaint_of(viewport_id);
             });
         if worker.is_ok() {
             self.task = Some(rx);
@@ -91,10 +95,12 @@ struct GitHubRelease {
     assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
     state: String,
+    digest: Option<String>,
+    size: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -104,6 +110,7 @@ pub struct Release {
     pub notes: String,
     pub setup: Option<String>,
     pub portable: Option<String>,
+    pub(crate) package: Option<install::Package>,
 }
 
 impl Release {
@@ -119,6 +126,7 @@ impl Release {
             notes: String::new(),
             setup: None,
             portable: None,
+            package: None,
         })
     }
 
@@ -175,32 +183,37 @@ pub fn current_notes() -> &'static str {
     // Only show a translation written for this version. New builds fall back
     // to the entry packaged from CHANGELOG.md until translations are ready.
     match (VERSION, crate::i18n::language()) {
-        ("0.4.0", 0) => concat!(
-            "## Вкладки и группы\n",
-            "- Ctrl+Shift+A открывает поиск по названию, номеру и папке. Вкладку настроек можно перемещать.\n",
-            "- Выделите вкладки с Ctrl и откройте контекстное меню, чтобы собрать группу или разложить сеансы сеткой. ",
-            "Доступны два ряда, компактный режим, гармошка и боковая панель с любой стороны.\n",
-            "## Локальные подсказки\n",
-            "- Включите подсказки через Ctrl+Alt+H. Стрелка вправо дополняет команду, Ctrl+→ добавляет одно слово.\n",
-            "- Ctrl+Space открывает поиск. Tab и Enter вставляют вариант без запуска. Фильтр понимает английские слова, набранные в русской раскладке.\n",
-            "- Добавлены параметры Git и Cargo, пути в нескольких аргументах и имена скриптов из package.json.\n",
-            "## Оформление\n",
-            "- Тема «Моно» включена при первом запуске. Сохранённые цвета остаются прежними. ",
-            "В разделе «Цвета» можно применить тему к терминалу и интерфейсу по отдельности или вместе.\n",
-            "- Исправлены переходы между темами, контраст выделения и импорт настроек из версии 0.3.3."
+        ("0.5.0", 0) => concat!(
+            "## Окна и вкладки\n",
+            "- При привязке окна к краю экрана углы становятся прямыми. После открепления возвращается выбранное скругление.\n",
+            "- Ctrl+Shift+N открывает новое окно. Перетаскивайте вкладки и группы между окнами без остановки команд.\n",
+            "- Изменения прозрачности и размытия применяются сразу во всех окнах.\n",
+            "## Файлы и Git\n",
+            "- Редактор входит в терминал. Включите Git в установщике или в разделе «Общие».\n",
+            "- Ctrl+Alt+E открывает файлы и редактор UTF-8. Ctrl+S сохраняет правки, Esc возвращает ввод в терминал.\n",
+            "- Ctrl+Alt+G открывает граф коммитов, ветки и изменения. Требуется Git для Windows в PATH."
         ),
-        ("0.4.0", 2) => concat!(
-            "## Pestañas y grupos\n",
-            "- Ctrl+Mayús+A busca por nombre, número o carpeta. Puedes mover la pestaña de ajustes.\n",
-            "- Selecciona pestañas con Ctrl y abre el menú contextual para agruparlas o distribuirlas en una cuadrícula. ",
-            "Elige dos filas, modo compacto, acordeón o una barra lateral a la izquierda o a la derecha.\n",
-            "## Sugerencias locales\n",
-            "- Actívalas con Ctrl+Alt+H. La flecha derecha completa la orden y Ctrl+→ añade una palabra.\n",
-            "- Ctrl+Espacio abre la búsqueda. Tab o Intro insertan la opción sin ejecutarla. El filtro reconoce palabras inglesas escritas con el teclado ruso.\n",
-            "- Se incluyen opciones de Git y Cargo, rutas en varios argumentos y nombres de scripts de package.json.\n",
-            "## Apariencia\n",
-            "- Mono es el tema inicial. Se conservan tus colores. En Colores puedes elegir Mono para el terminal, la interfaz o ambos.\n",
-            "- Se han corregido las transiciones, el contraste de la selección y la importación de ajustes de la versión 0.3.3."
+        ("0.5.0", 2) => concat!(
+            "## Ventanas y pestañas\n",
+            "- Al acoplar la ventana, las esquinas se vuelven rectas. Al desacoplarla, se recupera el redondeo elegido.\n",
+            "- Ctrl+Mayús+N abre otra ventana. Arrastra pestañas y grupos entre ventanas sin interrumpir los comandos.\n",
+            "- La transparencia y el desenfoque se aplican al instante en todas las ventanas.\n",
+            "## Archivos y Git\n",
+            "- El terminal incluye el editor. Activa Git en el instalador o en General.\n",
+            "- Ctrl+Alt+E abre archivos y el editor UTF-8. Ctrl+S guarda los cambios y Esc devuelve el foco al terminal.\n",
+            "- Ctrl+Alt+G muestra el grafo de commits, las ramas y los cambios. Requiere Git para Windows en PATH."
+        ),
+        ("0.4.1", 0) => concat!(
+            "## Обновление и перезапуск\n",
+            "- В настройках проверьте обновления и нажмите «Обновить и перезапустить». Velox проверит SHA-256 архива и заменит только velox.exe.\n",
+            "- Загрузку можно отменить. Исходное окно останется открытым, пока новая версия не откроет вкладки и папки.\n",
+            "- Сохраните работу заранее. Оболочки запустятся заново, выполняемые команды остановятся. Установщик и ZIP доступны для ручной установки."
+        ),
+        ("0.4.1", 2) => concat!(
+            "## Actualizar y reiniciar\n",
+            "- Busca actualizaciones en Ajustes y pulsa «Actualizar y reiniciar». Velox verifica el SHA-256 del archivo y reemplaza solo velox.exe.\n",
+            "- Puedes cancelar la descarga. La ventana original permanece abierta hasta que la nueva versión vuelva a abrir las pestañas y carpetas.\n",
+            "- Guarda tu trabajo antes de actualizar. Las sesiones se reinician y los comandos en ejecución se detienen. También puedes usar el instalador o el ZIP."
         ),
         _ => changelog(include_str!("../CHANGELOG.md"), VERSION).unwrap_or_default(),
     }
@@ -227,6 +240,10 @@ fn fetch(
                     .iter()
                     .any(|a| a.name == name && a.state == "uploaded")
             });
+            r.package = r
+                .portable
+                .as_deref()
+                .and_then(|url| install::Package::from_assets(url, &data.assets));
             r.notes = data.body.unwrap_or_default();
             r
         }

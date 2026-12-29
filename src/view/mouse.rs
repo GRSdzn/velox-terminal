@@ -8,6 +8,7 @@ pub(super) struct Mouse {
     down: Option<u8>,
     last: Option<Cell>,
     wheel: f32,
+    pages: f32,
 }
 
 fn encode(encoding: Encoding, button: u8, release: bool, (row, col): Cell, out: &mut Vec<u8>) {
@@ -44,6 +45,48 @@ fn encode(encoding: Encoding, button: u8, release: bool, (row, col): Cell, out: 
 }
 
 impl Mouse {
+    // Some applications redraw an internal transcript without enabling a
+    // mouse protocol or writing to scrollback. Keep precise touchpad deltas.
+    pub fn transcript(&mut self, session: &Session, hit: &egui::Response) -> bool {
+        if !hit.hovered() || !hit.enabled() || hit.ctx.input(|i| i.modifiers.any()) {
+            self.pages = 0.;
+            return false;
+        }
+        let delta = hit.ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                    } if !modifiers.any() => Some(match unit {
+                        egui::MouseWheelUnit::Point => delta.y / 90.,
+                        egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
+                    }),
+                    _ => None,
+                })
+                .sum::<f32>()
+        });
+        if delta == 0. {
+            return false;
+        }
+        {
+            let parser = session.parser.lock().unwrap();
+            let screen = parser.screen();
+            if !parser.callbacks().codex(screen) || screen.mouse_protocol_mode() != Mode::None {
+                self.pages = 0.;
+                return false;
+            }
+        }
+        let pages = page_delta(&mut self.pages, delta);
+        if pages != 0 {
+            let key = if pages > 0 { b"\x1b[5~" } else { b"\x1b[6~" };
+            session.send(key.repeat(pages.unsigned_abs() as usize));
+        }
+        true
+    }
+
     pub fn report(
         &mut self,
         session: &Session,
@@ -62,7 +105,9 @@ impl Mouse {
             )
         };
         if mode == Mode::None || !hit.enabled() {
-            *self = Self::default();
+            self.down = None;
+            self.last = None;
+            self.wheel = 0.;
             return false;
         }
         let hovered = hit.hovered() || hit.is_pointer_button_down_on();
@@ -140,6 +185,25 @@ impl Mouse {
         }
         handled
     }
+}
+
+fn page_delta(remainder: &mut f32, delta: f32) -> i32 {
+    if remainder.signum() != delta.signum() {
+        *remainder = 0.;
+    }
+    *remainder += delta;
+    let pages = remainder.trunc();
+    *remainder -= pages;
+    (pages as i32).clamp(-3, 3)
+}
+
+#[test]
+fn transcript_scroll_accumulates_and_changes_direction() {
+    let mut r = 0.;
+    assert_eq!(page_delta(&mut r, 0.6), 0);
+    assert_eq!(page_delta(&mut r, 0.5), 1);
+    assert_eq!(page_delta(&mut r, -1.), -1);
+    assert_eq!(page_delta(&mut r, 12.), 3);
 }
 
 #[test]

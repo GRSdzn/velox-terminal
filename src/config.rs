@@ -88,8 +88,9 @@ pub fn profiles() -> Vec<Profile> {
     list
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Settings {
+    pub git_panel: bool,
     pub confirm_exit: bool,
     pub restore_session: bool,
     pub blur: bool,
@@ -251,6 +252,7 @@ impl Settings {
             return None;
         }
         prefs.restore_session = self.restore_session;
+        prefs.git_panel = self.git_panel;
         prefs.global_dropdown = self.global_dropdown;
         prefs.custom_font.clone_from(&self.custom_font);
         if prefs.face == 2 && prefs.custom_font.is_empty() {
@@ -265,11 +267,25 @@ impl Settings {
     }
     pub fn load() -> Self {
         let text = path().and_then(fs::read_to_string).unwrap_or_default();
-        Self::parse(&text)
+        let mut settings = Self::parse(&text);
+        settings.git_panel = path()
+            .and_then(|p| fs::read(p.with_file_name("velox.tools")))
+            .is_ok_and(|flags| flags == b"git");
+        settings
+    }
+
+    pub fn set_git_panel(&mut self, enabled: bool) -> io::Result<()> {
+        write_atomic(
+            &path()?.with_file_name("velox.tools"),
+            if enabled { b"git" } else { b"" },
+        )?;
+        self.git_panel = enabled;
+        Ok(())
     }
 
     pub fn parse(text: &str) -> Self {
         let mut prefs = Self {
+            git_panel: false,
             confirm_exit: true,
             restore_session: false,
             blur: false,
@@ -514,12 +530,16 @@ impl Settings {
         write_atomic(&path()?, self.serialize().as_bytes())
     }
 
-    pub fn background(&self, base: eframe::egui::Color32, focused: bool) -> eframe::egui::Color32 {
-        let percent = if !focused && self.separate_inactive {
+    pub fn transparency_for(&self, focused: bool) -> u8 {
+        if !focused && self.separate_inactive {
             self.inactive_transparency
         } else {
             self.transparency
-        };
+        }
+    }
+
+    pub fn background(&self, base: eframe::egui::Color32, focused: bool) -> eframe::egui::Color32 {
+        let percent = self.transparency_for(focused);
         base.gamma_multiply((100 - percent) as f32 / 100.)
     }
 }

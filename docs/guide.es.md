@@ -10,13 +10,36 @@ También puedes descomprimir el ZIP portátil y ejecutar `velox.exe`. No necesit
 
 ![Ajustes de ventana](ventana.png)
 
+## Archivos y Git
+
+Desde la versión 0.5.0 Velox Terminal incluye el explorador y el editor de archivos. Marca **Grafo y ramas de Git** en el instalador para integrar Git. **Velox Max** selecciona todos los componentes opcionales, incluido el acceso desde el Explorador de archivos. Activa o desactiva Git en **Ajustes → General → Funciones opcionales**, también en la versión portátil. La selección se guarda en `velox.tools` junto al ejecutable.
+
+- **Ctrl+Alt+E** abre el árbol de archivos. Usa las flechas o **h j k l** para moverte y desplegar carpetas, **Enter** para abrir, **Retroceso** para subir y **~/** para volver a la carpeta del terminal. **Ctrl+C** copia la ruta y **Ctrl+N** crea un archivo en la carpeta seleccionada.
+- **/** filtra los nombres visibles. **Ctrl+P** busca rutas en subcarpetas. Puedes omitir letras manteniendo el orden. La búsqueda se limita a 5000 archivos y omite carpetas como `.git`, `target` y `node_modules`.
+- **Ctrl+B** alterna el foco entre el árbol y el editor. **F11** amplía el panel. Si hay espacio, se ven ambos a la vez. **Ctrl+Tab** y **Ctrl+Shift+Tab** cambian de archivo. **Ctrl+W** cierra el archivo actual. **Esc** cierra la búsqueda o devuelve el foco al terminal.
+- En el editor, **Ctrl+←/→** mueve el cursor por palabras. Añade **Shift** para seleccionar. **Ctrl+Retroceso** y **Ctrl+Supr** borran palabras a la izquierda y a la derecha. **Tab** y **Shift+Tab** cambian la sangría del bloque. **Ctrl+F** busca texto, **F3** y **Shift+F3** recorren coincidencias y **Ctrl+G** va a una línea.
+- **Ctrl+S** guarda el archivo actual. Puedes abrir hasta 24 archivos UTF-8 locales de hasta 512 KiB cada uno. Se conservan el BOM y los finales LF o CRLF. No se admiten finales mixtos. Si el archivo cambió en disco, copia tus cambios antes de volver a abrirlo.
+- **Ctrl+V** da prioridad al texto. Al pegar una imagen en la consola aparece una tarjeta con una miniatura. Puedes añadir hasta ocho imágenes. **Tab** o **Enter** inserta las rutas sin ejecutar comandos, **Retroceso** quita la última imagen y **Esc** cancela. Pulsa una tarjeta para copiar la ruta. Los PNG insertados o copiados se guardan en `pastes` junto a `velox.exe`. Al cancelar se eliminan las copias temporales sin usar.
+- En versiones compatibles de Codex CLI para Windows en PowerShell o CMD, la imagen se adjunta como `[Image #1]`. Pasa el ratón por la etiqueta para ver la imagen, el tamaño y la ruta. Pulsa para copiar la ruta. La vista previa requiere una coincidencia inequívoca con una imagen pegada en Velox en la sesión actual. Si Codex redibuja el historial sin solicitar eventos del ratón, la rueda desplaza el chat por páginas. Mantén **Shift** para desplazar el historial del terminal.
+- En el editor, los PNG se guardan en `assets` junto al documento. Se inserta un enlace de imagen en Markdown o una ruta relativa en otros formatos. Al deshacer, el PNG se conserva en disco.
+- **Ctrl+Alt+G** abre Git. Requiere Git para Windows en PATH. Pulsa uno de los últimos 250 commits para ver sus cambios o haz clic derecho para copiar el hash. En **Ramas** elige una rama local o escribe un nombre y pulsa **+**. Confirma el cambio de rama. Pulsa una rama remota para copiar su nombre.
+- **Cambios** muestra el estado de los archivos y las diferencias del árbol de trabajo y del índice por separado. Pulsa un archivo de texto modificado para abrirlo en el editor. Los archivos sin seguimiento solo se muestran en la lista. Actualiza el panel después de ejecutar comandos y pulsa **Abrir repositorio** al cambiar de carpeta.
+
+Arrastra el borde izquierdo para ajustar el ancho. Repite el atajo para ocultar el panel. PowerShell y CMD con el indicador estándar siguen la carpeta local. Otros intérpretes usan la última carpeta conocida de Windows. Abre repositorios de confianza porque Git puede ejecutar filtros y hooks configurados.
+
 ## Actualizaciones
 
-En **Ajustes → Actualizaciones**, pulsa **Buscar actualizaciones**. Velox solo consulta GitHub al pulsar el botón. Si hay una versión estable más reciente, verás un punto junto a la sección y podrás consultar las novedades. El navegador descargará el instalador o el ZIP portátil.
+En **Ajustes → Actualizaciones**, pulsa **Buscar actualizaciones**. Velox solo consulta GitHub al pulsar el botón. Si hay una versión estable más reciente, verás un punto junto a la sección y podrás consultar las novedades.
 
-Guarda tu trabajo y cierra Velox. Instala la actualización en la carpeta existente. Si usas la edición portátil, reemplaza `velox.exe` y conserva los archivos de configuración, idioma y espacios de trabajo.
+A partir de la versión 0.5.0, guarda tu trabajo y pulsa **Actualizar y reiniciar**. Los comandos en ejecución se detendrán. Velox compara el SHA-256 del archivo con el de GitHub, reemplaza solo `velox.exe` y vuelve a abrir tus pestañas y carpetas en sesiones nuevas antes de cerrar la ventana original. Para cancelar la descarga, pulsa **Cancelar descarga** o sal de la sección.
+
+En la versión 0.4.0 y anteriores, o si falta el SHA-256, descarga el instalador o el ZIP en el navegador. Guarda tu trabajo y cierra Velox. Instala la actualización en la carpeta existente o, si usas la edición portátil, reemplaza solo `velox.exe`.
 
 ## Pestañas y paneles
+
+Pulsa **Ctrl+Mayús+N** para abrir otra ventana. Arrastra una pestaña o un grupo a la barra de la otra ventana y suéltalo en la línea de inserción. Si lo sueltas sobre el terminal, se añade al final. También puedes hacer clic derecho en una pestaña y elegir **Mover a una ventana nueva**. Se conservan el historial y los comandos en ejecución. Al mover la última pestaña, la ventana vacía se cierra.
+
+Abre ambas ventanas desde la misma copia de Velox con los mismos permisos de Windows. Cierra las ventanas adicionales antes de actualizar.
 
 En **Ajustes → General**, elige **Acordeón** para desplegar el grupo activo en la barra de pestañas. Pulsa el número del grupo para mantenerlo abierto. En **Vertical**, elige el lado de la barra y arrastra el borde interior para ajustar el ancho. Haz doble clic en el borde para restablecerlo.
 
@@ -86,6 +109,8 @@ Prueba `cargo test --rel`, `git status --sh` o `git add README.md sr`. En PowerS
 En **Ventana** se ajusta la transparencia. En **Colores → Área del terminal** puedes importar [Aurora](../themes/aurora.json). En **Atajos** puedes reasignar teclas.
 
 El desenfoque depende de la configuración de Windows.
+
+Las esquinas se vuelven rectas al maximizar la ventana, usar la pantalla completa o acoplarla con **Win+←** o **Win+→**. Desde Windows 10 versión 1903, al desacoplarla se recupera la opción **Ventana → Esquinas redondeadas**.
 
 ## Colores del terminal y de Velox
 

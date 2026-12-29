@@ -76,7 +76,12 @@ impl Velox {
             t.text,
         );
         let check = box_at(card.right() - 210., card.center().y - 18., 196., 36.);
-        if state.checking() {
+        let progress = self.installer.progress();
+        if progress.is_some() {
+            if customization::button(ui, check, tr("Cancel download"), t, false) {
+                self.installer.cancel();
+            }
+        } else if state.checking() {
             p.rect_filled(check, 7., t.active);
             label(
                 p,
@@ -87,6 +92,7 @@ impl Velox {
                 t.muted,
             );
         } else if customization::button(ui, check, tr("Check for updates"), t, true) {
+            self.installer.error = None;
             state.check(ui.ctx());
         }
         ui.add_space(13.);
@@ -153,6 +159,50 @@ impl Velox {
         );
         if let Some(r) = release.filter(|r| r.comparison == Ordering::Greater) {
             ui.add_space(6.);
+            if let Some(percent) = progress {
+                let area = row(ui, 36.);
+                let caption = if percent == 100 {
+                    tr("Verifying update…").to_owned()
+                } else {
+                    format!("{}  {percent}%", tr("Downloading…"))
+                };
+                ui.painter().rect_filled(area, 7., t.active);
+                let bar = area.with_max_x(area.left() + area.width() * percent as f32 / 100.);
+                ui.painter()
+                    .rect_filled(bar, 7., t.accent.gamma_multiply(0.20));
+                label(
+                    ui.painter(),
+                    area.center(),
+                    Align2::CENTER_CENTER,
+                    caption,
+                    14.,
+                    t.text,
+                );
+                description(
+                    ui,
+                    tr("Stay on this page. Leaving cancels the download."),
+                    t.muted,
+                );
+                return;
+            }
+            if r.package.is_some() {
+                description(ui, tr("Save your work first. Tabs and folders reopen in new shells. Running commands will stop."), t.text);
+                ui.add_space(8.);
+                let action = row(ui, 38.);
+                if self.multiple_windows {
+                    ui.put(
+                        action,
+                        egui::Label::new(tr("Close other windows before updating.")).wrap(),
+                    );
+                } else if customization::button(ui, action, tr("Update and restart"), t, true) {
+                    self.installer.begin(r, ui.ctx());
+                }
+                if let Some(error) = self.installer.error {
+                    ui.add_space(6.);
+                    description(ui, tr(error), C::LIGHT_RED);
+                }
+                ui.add_space(12.);
+            }
             let mut assets = [
                 ("Download installer", r.setup.as_deref()),
                 ("Portable ZIP", r.portable.as_deref()),
@@ -168,11 +218,11 @@ impl Velox {
                     right.min.x = area.center().x + 4.;
                     download(ui, right, name, link, t, false);
                 }
-                download(ui, first, name, link, t, true);
+                download(ui, first, name, link, t, r.package.is_none());
                 ui.add_space(10.);
                 description(
                     ui,
-                    tr("Downloads open in your browser. Save your work and close Velox before installing."),
+                    tr("The installer and ZIP open in your browser. Close Velox before installing manually."),
                     t.muted,
                 );
             } else {

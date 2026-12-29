@@ -1,3 +1,4 @@
+mod attachments;
 mod grid;
 mod mouse;
 mod selection;
@@ -159,6 +160,7 @@ pub struct Pane {
     grid: grid::Grid,
     last_input: std::time::Instant,
     mouse: mouse::Mouse,
+    pub attachments: attachments::Attachments,
     pub project: crate::project::Project,
     pub hint: Option<crate::hints::Hint>,
     hint_blocked_at: Option<u64>,
@@ -184,6 +186,7 @@ impl Pane {
             grid: Default::default(),
             last_input: std::time::Instant::now(),
             mouse: Default::default(),
+            attachments: Default::default(),
             title: String::new(),
             hint: None,
             hint_blocked_at: None,
@@ -214,6 +217,11 @@ impl Pane {
         self.motion = ScrollMotion::default();
         self.selection = None;
         self.last_input = std::time::Instant::now();
+        let data = data.into();
+        if data == b"\r" {
+            self.attachments
+                .submit(self.session.parser.lock().unwrap().screen());
+        }
         self.session.send(data);
     }
 
@@ -288,7 +296,8 @@ impl Pane {
             )
         };
         let reported = mouse_reporting && self.mouse.report(&self.session, &response, point);
-        if response.hovered() && !reported && !ui.input(|i| i.modifiers.ctrl) {
+        let paged = !reported && self.mouse.transcript(&self.session, &response);
+        if response.hovered() && !reported && !paged && !ui.input(|i| i.modifiers.ctrl) {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             let lines = self.motion.lines(scroll);
             if lines != 0 {
@@ -300,7 +309,26 @@ impl Pane {
             .hover_pos()
             .filter(|_| ctrl && self.motion.remaining == 0.)
             .and_then(|pos| Link::at(self.session.parser.lock().unwrap().screen(), point(pos)));
-        if response.clicked() && !reported {
+        let picture = response
+            .hover_pos()
+            .filter(|_| !reported && self.motion.remaining == 0.)
+            .and_then(|pos| {
+                let cell = point(pos);
+                let parser = self.session.parser.lock().unwrap();
+                if !parser.callbacks().codex(parser.screen()) {
+                    return None;
+                }
+                self.attachments
+                    .hover(parser.screen(), cell)
+                    .map(|(pic, left, right)| {
+                        let at = origin + vec2(left as f32 * step.x, cell.0 as f32 * step.y);
+                        let bounds =
+                            Rect::from_min_size(at, vec2(f32::from(right - left) * step.x, step.y));
+                        attachments::preview(&response, pic);
+                        bounds
+                    })
+            });
+        if response.clicked() && !reported && picture.is_none() {
             self.selection = None;
             if let Some(pos) = response.interact_pointer_pos().filter(|_| !ctrl) {
                 let cell = point(pos);
@@ -326,7 +354,8 @@ impl Pane {
             }
         }
         let mut paste = false;
-        if response.secondary_clicked() && !reported && link.is_none() && !ctrl {
+        if response.secondary_clicked() && !reported && link.is_none() && picture.is_none() && !ctrl
+        {
             paste = !self.copy(ui.ctx());
         } else if copy_selection
             && !reported
@@ -375,6 +404,10 @@ impl Pane {
             },
         );
         let screen = parser.screen();
+        if changed {
+            self.attachments
+                .observe(screen, parser.callbacks().codex(screen));
+        }
         let show_cursor = active && !moving && target == 0 && !screen.hide_cursor();
         let (r, c) = screen.cursor_position();
         if changed && target == 0 && !screen.alternate_screen() {
@@ -421,7 +454,9 @@ impl Pane {
                 );
             }
         }
-        if let Some(link) = link {
+        if let Some(bounds) = picture {
+            attachments::highlight(&response, &painter, bounds, accent, ui.ctx());
+        } else if let Some(link) = link {
             link.show(&painter, &response, origin, step, cols, accent);
         }
         self.hint = None;

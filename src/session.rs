@@ -22,6 +22,7 @@ enum Request {
 
 pub struct Session {
     pub profile: Profile,
+    pub viewport: Arc<Mutex<egui::ViewportId>>,
     pub directory: Option<std::path::PathBuf>,
     revision: Arc<AtomicU64>,
     unread: Arc<AtomicBool>,
@@ -89,6 +90,8 @@ impl Session {
         let completed = Arc::new(AtomicBool::new(false));
         let done = completed.clone();
         let name = profile.name;
+        let viewport = Arc::new(Mutex::new(ctx.viewport_id()));
+        let target = viewport.clone();
         let repaint = ctx.clone();
         thread::spawn(move || {
             let mut buf = [0; 32768];
@@ -109,7 +112,8 @@ impl Session {
                         };
                         // A hidden tab needs one activity indicator, not a frame per read.
                         if first_unread {
-                            repaint.request_repaint();
+                            let id = *target.lock().unwrap();
+                            repaint.request_repaint_of(id);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -120,6 +124,7 @@ impl Session {
 
         let events = tx.clone();
         let exit = status.clone();
+        let target = viewport.clone();
         let repaint = ctx.clone();
         thread::spawn(move || {
             let msg = match child.wait() {
@@ -137,10 +142,12 @@ impl Session {
             };
             *exit.lock().unwrap() = Some(msg);
             let _ = events.send(Request::Stop);
-            repaint.request_repaint();
+            let id = *target.lock().unwrap();
+            repaint.request_repaint_of(id);
         });
 
         let errors = status.clone();
+        let target = viewport.clone();
         let repaint = ctx.clone();
         thread::spawn(move || {
             while let Ok(event) = rx.recv() {
@@ -158,13 +165,15 @@ impl Session {
                         "Ошибка ConPTY · {e}",
                         "Error de ConPTY · {e}"
                     ));
-                    repaint.request_repaint();
+                    let id = *target.lock().unwrap();
+                    repaint.request_repaint_of(id);
                     break;
                 }
             }
         });
         Ok(Self {
             profile,
+            viewport,
             directory,
             revision,
             unread,

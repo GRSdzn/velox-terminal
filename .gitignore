@@ -7,6 +7,8 @@ velox.ini
 velox.workspaces.json
 velox.session.json
 velox.lang
+velox.tools
+/pastes/
 dist/
 *.pdb
 .idea/

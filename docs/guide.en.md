@@ -14,6 +14,23 @@ Start Velox in a particular folder from PowerShell with this command.
 .\velox.exe --directory "D:\My projects"
 ```
 
+## Files and Git
+
+Starting with 0.5.0 Velox Terminal includes the file browser and editor. Check **Git graph and branches** in Setup for Git integration. **Velox Max** selects all optional components including the File Explorer shortcut. You can toggle Git later in **Settings → General → Optional features**, including in the portable build. The selection lives beside the executable in `velox.tools`.
+
+- **Ctrl+Alt+E** opens the file tree. Use arrows or **h j k l** to navigate and expand folders, **Enter** to open, **Backspace** for the parent and **~/** for the shell directory. **Ctrl+C** copies the selected path. **Ctrl+N** creates a file in the selected directory.
+- **/** filters visible names. **Ctrl+P** searches relative paths in subfolders. Match letters in order, skipping any in between. Search stops at 5,000 files and skips folders such as `.git`, `target` and `node_modules`.
+- **Ctrl+B** switches focus between tree and editor. **F11** expands the panel. Wide panels show both side by side. **Ctrl+Tab** and **Ctrl+Shift+Tab** switch files. **Ctrl+W** closes the current file. **Esc** dismisses search or returns input to the shell.
+- In the editor, **Ctrl+Left/Right** moves by word. Add **Shift** to select. **Ctrl+Backspace** and **Ctrl+Delete** delete backward and forward by word. **Tab** and **Shift+Tab** indent and outdent selected lines. **Ctrl+F** finds text, **F3** and **Shift+F3** cycle matches, and **Ctrl+G** jumps to a line.
+- **Ctrl+S** saves the active file. Open up to 24 local UTF-8 files of up to 512 KiB each. Velox preserves the BOM and LF or CRLF line endings. Mixed endings are unsupported. If the file changed on disk, copy your edits before reopening it.
+- **Ctrl+V** prefers clipboard text. In a regular shell, pasting a picture shows a preview card. Queue up to eight images. Press **Tab** or **Enter** to insert the paths without running a command, **Backspace** to remove the last card or **Esc** to cancel. Click a preview to copy its path. Inserted and copied PNGs stay in `pastes` beside `velox.exe`. Cancelling removes unused temporary copies.
+- In compatible Windows builds of Codex CLI running under PowerShell or CMD, a pasted picture becomes an attachment such as `[Image #1]`. Hover to see the image, dimensions and path, then click to copy the path. Previews require an unambiguous match to a Velox paste in the same session. When Codex redraws its history without requesting mouse events, the wheel pages through the chat. Hold **Shift** to scroll the terminal buffer instead.
+- In the editor, images go into `assets` beside the document. Velox inserts a Markdown image link or a relative path in other formats. Undoing the insertion keeps the PNG on disk.
+- **Ctrl+Alt+G** opens Git. Install Git for Windows on PATH. Click one of the latest 250 commits across all refs to inspect its patch, or right-click to copy its hash. Under **Branches**, click a local branch or enter a new name and click **+**, then confirm the switch. Click a remote branch to copy its name.
+- **Changes** lists file status and offers separate working tree and staged diffs. Click a changed text file to open it in the editor. Untracked files only appear in the list. Refresh after shell commands and choose **Load repository** after changing directories.
+
+Drag the left edge to resize. Use the same shortcut again to hide the panel. Standard PowerShell and CMD prompts track local Windows folders. Other shells use the last known Windows directory. Open trusted repositories because Git may run configured filters and hooks.
+
 ## Keyboard shortcuts
 
 | What you want to do | Default shortcut |
@@ -46,6 +63,10 @@ Start Velox in a particular folder from PowerShell with this command.
 
 ## Arrange tabs and panes
 
+Press **Ctrl+Shift+N** to open a second window. Drag a terminal tab or group onto the other window’s tab bar and release at the insertion line. Drop it on the terminal area to append it. You can also right-click a tab and choose **Move to new window**. The shell, running commands and scrollback move with it. Moving the last tab closes the empty window.
+
+Both windows must come from the same copy of Velox and run with the same Windows privileges. Close extra windows before updating.
+
 Click the [tab count](tabs-en.png) or press **Ctrl+Shift+A** to search open tabs by name, number or folder. Use the arrow keys to select a result and press **Enter** to switch. Scroll over the tab bar to cycle through tabs. Arrows next to the count appear when space allows and some tabs are hidden. With three or more shell tabs, Velox uses folder names to distinguish identical shell profiles in different directories. Your custom tab names always take priority.
 
 Open **…** for actions such as search, split and focus mode. Wider windows also show shortcuts in the status bar. Click the terminal dimensions there to pick a layout.
@@ -75,9 +96,11 @@ The time in the status bar doubles as a button to copy the last result. Velox re
 
 ## Check for updates
 
-Open [Settings → Updates](updates.png) and select **Check for updates**. Velox contacts GitHub only when you press the button. A small dot marks the section if a newer stable release is available. You can compare release notes before choosing the installer or portable ZIP. Your browser handles the download.
+Open [Settings → Updates](updates.png) and select **Check for updates**. Velox contacts GitHub only when you press the button. A small dot marks the section when a newer stable release is available. Read the release notes before updating.
 
-Save your work and close Velox before installing over the existing installation. For a portable copy, replace `velox.exe` in the extracted folder and keep your local settings, language and workspace files.
+Starting with 0.5.0, save your work and select **Update and restart**. Running commands stop. Velox checks the archive against the SHA-256 digest from GitHub, replaces only `velox.exe` and reopens your tabs and folders in fresh shells before closing the original window. Select **Cancel download** or leave the page to cancel the download.
+
+On 0.4.0 or earlier, or if the digest is unavailable, download the installer or ZIP in your browser. Save your work and close Velox. Install into the existing folder or, for a portable copy, replace only `velox.exe`.
 
 ## Return to a project
 
@@ -100,6 +123,8 @@ Git Bash and WSL support the built-in command dictionary. Custom prompts and com
 | ![Four panes](grid.png) | ![General settings](appearance.png) |
 
 ## Make it yours
+
+Maximized, full-screen and snapped windows use square corners. On Windows 10 version 1903 and later, try **Win+Left** or **Win+Right**. Detach the window to restore your **Settings → Window → Rounded corners** preference.
 
 Press **Ctrl+,** to open Settings at the end of the tab bar. Drag it to a new position, including in the sidebar. **Ctrl+1…9** follows the order in **Ctrl+Shift+A**. Closing Settings resets its position. Switch to a shell with **Ctrl+Tab** and come back without losing your settings search. Use **General** to export or import a JSON file with preferences, colors and shortcuts. The UI language, custom font path, global shortcut activation and session restoration stay local. Importing requires confirmation.
 

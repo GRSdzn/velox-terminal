@@ -169,18 +169,23 @@ impl DropDown {
         self.pending = Some(Request::default());
     }
 
-    pub(super) fn update(&mut self, hwnd: HWND, ctx: &Context, settings: &Settings) {
+    pub(super) fn update(&mut self, hwnd: HWND, ctx: &Context, settings: &Settings, primary: bool) {
         let chord = settings.keys.get(Action::DropDown);
-        if self.enabled != settings.global_dropdown || self.chord != chord {
+        let enabled = primary && settings.global_dropdown;
+        if self.enabled != enabled || self.chord != chord {
             self.registration = None;
-            self.enabled = settings.global_dropdown;
+            self.enabled = enabled;
             self.chord = chord;
             if self.enabled {
                 self.registration = chord.and_then(|key| Registration::new(hwnd, key));
             }
             ctx.request_repaint();
         }
-        let Some(mut req) = INVOCATION.take().or(self.pending.take()) else {
+        let Some(mut req) = primary
+            .then(|| INVOCATION.take())
+            .flatten()
+            .or(self.pending.take())
+        else {
             return;
         };
         if self.active() && req.from_background {

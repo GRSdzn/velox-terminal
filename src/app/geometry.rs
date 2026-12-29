@@ -45,6 +45,9 @@ impl Velox {
                     bounds.min.x += w;
                 }
             }
+            if self.studio.active.is_some() {
+                bounds.max.x -= self.studio.width.min(bounds.width() - 128.);
+            }
         }
         Viewport::new(ctx, bounds, &self.settings, self.focus_mode)
     }

@@ -11,7 +11,7 @@ RequestExecutionLevel user
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VeloxTerminal"
 !define VERB "VeloxTerminal.OpenHere"
 !ifndef VERSION
-!define VERSION "0.4.0"
+!define VERSION "0.5.0"
 !endif
 !ifndef OUTPUT_DIR
 !define OUTPUT_DIR "..\dist"
@@ -22,6 +22,8 @@ OutFile "${OUTPUT_DIR}\velox-terminal-${VERSION}-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Velox Terminal"
 InstallDirRegKey HKCU "${APPKEY}" "Path"
 SetCompressor /SOLID lzma
+InstType "Velox Terminal"
+InstType "Velox Max"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${NAME}"
 VIAddVersionKey "FileDescription" "Velox Terminal Setup"
@@ -49,9 +51,15 @@ VIAddVersionKey "LegalCopyright" "Velox Terminal contributors"
 LangString Verb ${LANG_ENGLISH} "Open with Velox"
 LangString Verb ${LANG_RUSSIAN} "Открыть с помощью Velox"
 LangString Verb ${LANG_SPANISH} "Abrir con Velox"
-LangString CoreInfo ${LANG_ENGLISH} "Install Velox Terminal for your Windows account and add a Start menu shortcut."
-LangString CoreInfo ${LANG_RUSSIAN} "Установить Velox Terminal для текущего пользователя и добавить ярлык в меню «Пуск»."
-LangString CoreInfo ${LANG_SPANISH} "Instalar Velox Terminal para tu cuenta y añadir un acceso directo al menú Inicio."
+LangString GitTool ${LANG_ENGLISH} "Git graph and branches"
+LangString GitTool ${LANG_RUSSIAN} "Граф и ветки Git"
+LangString GitTool ${LANG_SPANISH} "Grafo y ramas de Git"
+LangString GitInfo ${LANG_ENGLISH} "View commits, branches and changes. Requires Git for Windows on PATH. Ctrl+Alt+G."
+LangString GitInfo ${LANG_RUSSIAN} "Коммиты, ветки и изменения. Требуется Git для Windows в PATH. Ctrl+Alt+G."
+LangString GitInfo ${LANG_SPANISH} "Consulta commits, ramas y cambios. Requiere Git para Windows en PATH. Ctrl+Alt+G."
+LangString CoreInfo ${LANG_ENGLISH} "Install the terminal with a file browser and editor, and add a Start menu shortcut."
+LangString CoreInfo ${LANG_RUSSIAN} "Установить терминал с просмотром и редактированием файлов. Добавить ярлык в меню «Пуск»."
+LangString CoreInfo ${LANG_SPANISH} "Instalar el terminal con explorador y editor de archivos y añadir un acceso directo al menú Inicio."
 LangString VerbInfo ${LANG_ENGLISH} "Add a File Explorer action for folders, drives and folder backgrounds. Velox will start in the selected directory."
 LangString VerbInfo ${LANG_RUSSIAN} "Добавить пункт в контекстное меню папок, дисков и свободной области Проводника. Терминал откроется в выбранной папке."
 LangString VerbInfo ${LANG_SPANISH} "Añadir una acción en el menú contextual de carpetas, unidades y fondos de carpeta. Velox se abrirá en la ruta elegida."
@@ -72,13 +80,14 @@ LangString Occupied ${LANG_SPANISH} "Elige una carpeta nueva o la instalación e
 !macroend
 
 Section "${NAME}" Core
-  SectionIn RO
+  SectionIn 1 2 RO
   ReadRegStr $0 HKCU "${APPKEY}" "Path"
   StrCmp $0 $INSTDIR install
   IfFileExists "$INSTDIR\velox.exe" occupied
   IfFileExists "$INSTDIR\Uninstall.exe" occupied
   IfFileExists "$INSTDIR\LICENSE" occupied
   IfFileExists "$INSTDIR\aurora.json" occupied
+  IfFileExists "$INSTDIR\velox.tools" occupied
   IfFileExists "$INSTDIR\velox.lang" 0 install
 occupied:
   MessageBox MB_ICONSTOP "$(Occupied)" /SD IDOK
@@ -111,7 +120,21 @@ install:
   !insertmacro ClearMenu
 SectionEnd
 
+Section /o "$(GitTool)" GitPanel
+  SectionIn 2
+SectionEnd
+
+Section "-Tools"
+  SectionIn 1 2 RO
+  FileOpen $0 "$INSTDIR\velox.tools" w
+  ${If} ${SectionIsSelected} ${GitPanel}
+    FileWrite $0 "git"
+  ${EndIf}
+  FileClose $0
+SectionEnd
+
 Section /o "$(Verb)" Explorer
+  SectionIn 2
   !insertmacro Register "Directory" "%1"
   !insertmacro Register "Directory\Background" "%V"
   !insertmacro Register "Drive" "%1"
@@ -119,6 +142,7 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Core} "$(CoreInfo)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${GitPanel} "$(GitInfo)"
   !insertmacro MUI_DESCRIPTION_TEXT ${Explorer} "$(VerbInfo)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -127,10 +151,20 @@ Function .onInit
   ${IfNot} ${RunningX64}
     Abort
   ${EndIf}
-  ; Keep both choices editable when updating an existing installation.
+  ; Keep the current choices, including edits made in Settings.
   ReadRegStr $0 HKCU "${APPKEY}" "Path"
   ${If} $0 != ""
   ${AndIf} ${FileExists} "$0\velox.exe"
+    ClearErrors
+    FileOpen $1 "$0\velox.tools" r
+    ${IfNot} ${Errors}
+      FileRead $1 $2 3
+      FileClose $1
+      ${If} $2 == "git"
+        !insertmacro SelectSection ${GitPanel}
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
     ReadRegStr $1 HKCU "Software\Classes\Directory\shell\${VERB}\command" ""
     ${If} $1 != ""
       !insertmacro SelectSection ${Explorer}
@@ -161,6 +195,17 @@ silent:
     StrCpy $LANGUAGE $1
   ${EndIf}
   ClearErrors
+  ${GetOptions} $0 "/MAX" $1
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${GitPanel}
+    !insertmacro SelectSection ${Explorer}
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/GIT" $1
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${GitPanel}
+  ${EndIf}
+  ClearErrors
   ${GetOptions} $0 "/EXPLORER" $1
   IfErrors done
   !insertmacro SelectSection ${Explorer}
@@ -182,6 +227,7 @@ Section "Uninstall"
   ${EndIf}
   Delete "$INSTDIR\velox.exe"
   Delete "$INSTDIR\velox.lang"
+  Delete "$INSTDIR\velox.tools"
   Delete "$INSTDIR\aurora.json"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\Uninstall.exe"

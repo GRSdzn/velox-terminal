@@ -1,6 +1,6 @@
 [package]
 name = "velox"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -11,8 +11,15 @@ keywords = ["terminal", "windows", "conpty", "powershell", "rust"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile = "3"
+winreg = "0.10"
 regex = "1"
 clipboard-win = "5.5"
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy"] }
 eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
 portable-pty = "=0.9.0"
 vt100 = "=0.18.1"
@@ -24,6 +31,8 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp",
     "Win32_UI_Controls_Dialogs", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_Security", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading",
+    "Win32_System_RemoteDesktop", "Win32_System_DataExchange",
 ] }
 
 [profile.release]

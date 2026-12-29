@@ -113,6 +113,7 @@ enum TabAction {
     Pin,
     Collapse,
     Run(Action),
+    MoveWindow,
     Close,
     Select,
     Menu,
@@ -146,17 +147,6 @@ fn tab_surface(ui: &Ui, hit: &egui::Response, rect: Rect, selected: bool, t: The
         8.,
         mix(t.active, t.accent, 0.055 * active).gamma_multiply(active.max(hover * 0.52)),
     );
-    if active > 0. {
-        p.rect_stroke(
-            rect,
-            8.,
-            Stroke::new(1_f32, t.line().gamma_multiply(active)),
-            egui::StrokeKind::Inside,
-        );
-        let marker =
-            Rect::from_center_size(rect.center_bottom() - vec2(0., 1.), vec2(28. * active, 2.));
-        p.rect_filled(marker, 1., t.accent_text.gamma_multiply(active));
-    }
     active
 }
 
@@ -166,14 +156,15 @@ pub(super) fn context_menu(hit: &egui::Response, contents: impl FnOnce(&mut Ui))
     // The menu owns keys from the click itself, including its initial sizing pass.
     hit.context_menu(contents);
     if hit.context_menu_opened() {
+        let id = Id::new(("context-menu-pass", hit.ctx.viewport_id()));
         let next = hit.ctx.cumulative_pass_nr() + 1;
-        hit.ctx
-            .data_mut(|d| d.insert_temp(Id::new("context-menu-pass"), next));
+        hit.ctx.data_mut(|d| d.insert_temp(id, next));
     }
 }
 
 pub(super) fn context_open(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<u64>(Id::new("context-menu-pass"))) == Some(ctx.cumulative_pass_nr())
+    let id = Id::new(("context-menu-pass", ctx.viewport_id()));
+    ctx.data(|d| d.get_temp::<u64>(id)) == Some(ctx.cumulative_pass_nr())
 }
 
 // Shared by the expanded tree and the compact tab's member picker.
@@ -382,6 +373,12 @@ impl Velox {
 
     fn tab_action(&mut self, ctx: &Context, index: usize, action: TabAction) {
         match action {
+            TabAction::MoveWindow => {
+                self.new_window = Some(desktop::NewWindow::Detach(Source {
+                    tab: self.tabs[index].id,
+                    member: None,
+                }));
+            }
             TabAction::Mark(range, add) => self.mark_tab(index, range, add),
             TabAction::Batch(batch) => self.batch(ctx, index, batch),
             TabAction::Restore(snapshot) => self.launch_workspace(ctx, snapshot, true),
@@ -1163,14 +1160,30 @@ impl Velox {
         );
         let sep = tag.right() + 15.;
         p.vline(sep, (y - 6.)..=(y + 6.), Stroke::new(1_f32, t.line()));
-        label(
-            p,
-            pos2(sep + 15., y),
-            Align2::LEFT_CENTER,
-            "UTF-8",
-            12.,
-            t.muted,
-        );
+        let mut quick = None;
+        let mut x = sep + 4.;
+        for (action, glyph) in [(Action::Files, Icon::Folder), (Action::Git, Icon::Branch)] {
+            if self.settings.action_enabled(action) {
+                let area = box_at(x, y - 12., 30., 24.);
+                if tool(
+                    ui,
+                    ui.id().with(action),
+                    area,
+                    glyph,
+                    &self.settings.keys.tip(action),
+                    self.studio.active == Some(action),
+                    t,
+                )
+                .clicked()
+                {
+                    quick = Some(action);
+                }
+                if action == Action::Files && self.studio.dirty() {
+                    p.circle_filled(area.right_top() + vec2(-6., 5.), 3., t.accent_text);
+                }
+                x += 31.;
+            }
+        }
         let (position, count) = self.session_position();
         let show_position = count > 1 && r.width() > 620.;
         if show_position {
@@ -1191,7 +1204,6 @@ impl Velox {
         }
         let x = r.right() - 12.;
         let mut project_end = x - 207.;
-        let mut quick = None;
         // Keep the tab bar stable. All actions also live in the More menu.
         if r.width() >= 640. {
             p.vline(
@@ -1278,8 +1290,19 @@ impl Velox {
                     text,
                     t.accent_text,
                 );
-                ui.interact(rect, ui.id().with("project"), Sense::hover())
-                    .on_hover_text(info);
+                if self.settings.git_panel {
+                    if ui
+                        .interact(rect, ui.id().with("project"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(self.settings.keys.tip(Action::Git))
+                        .clicked()
+                    {
+                        quick = Some(Action::Git);
+                    }
+                } else {
+                    ui.interact(rect, ui.id().with("project"), Sense::hover())
+                        .on_hover_text(info);
+                }
             }
         }
         let layout = ui

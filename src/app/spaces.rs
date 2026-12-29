@@ -284,7 +284,58 @@ impl Velox {
         write(SESSION, &snapshot)
     }
 
+    pub(super) fn start_update(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<crate::updates::restart::Swap, &'static str> {
+        if self.multiple_windows {
+            return Err("Close other windows before updating.");
+        }
+        const NOT_READY: &str = "Cannot reopen this layout. Check your folders and try again.";
+        if self.studio.dirty() {
+            return Err("Save or discard your edits first");
+        }
+        if self.spaces.loading() || self.spaces.failed_restore || self.resume.is_some() {
+            return Err(NOT_READY);
+        }
+        let tag = &self
+            .updates
+            .latest
+            .as_ref()
+            .filter(|r| r.comparison.is_gt() && r.package.is_some())
+            .ok_or(NOT_READY)?
+            .tag;
+        let snapshot = Snapshot::capture(self);
+        snapshot.validate().map_err(|_| NOT_READY)?;
+        let layout =
+            serde_json::to_vec(&(self.spaces.folder_launch, snapshot)).map_err(|_| NOT_READY)?;
+        if layout.len() > MAX_BYTES {
+            return Err(NOT_READY);
+        }
+        if self.save_at.is_some() {
+            self.settings
+                .save()
+                .map_err(|_| "Could not save settings. Update canceled.")?;
+            self.save_at = None;
+        }
+        crate::updates::restart::Swap::start(bytes, &layout, tag)
+    }
+
     fn start(&mut self, ctx: &Context) {
+        if let Some(resume) = &self.resume {
+            // A one-time restart must not overwrite the user's normal session file.
+            let layout = resume
+                .layout(MAX_BYTES)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<(bool, Snapshot)>(&bytes).ok());
+            if let Some((folder_launch, snapshot)) = layout {
+                self.spaces.folder_launch = folder_launch;
+                self.launch_workspace(ctx, snapshot, false);
+            } else {
+                self.spaces.failed_restore = true;
+            }
+            return;
+        }
         if !self.spaces.folder_launch && self.settings.restore_session {
             match read::<Option<Snapshot>>(SESSION) {
                 Ok(Some(Some(snapshot))) => {
@@ -398,10 +449,11 @@ impl Velox {
         let profiles = self.profiles.clone();
         let viewport = self.launch_viewport(ctx);
         let workspace = snapshot.clone();
+        let viewport_id = ctx.viewport_id();
         let repaint = ctx.clone();
         std::thread::spawn(move || {
             let _ = sender.send(workspace.launch(&repaint, &profiles, &viewport));
-            repaint.request_repaint();
+            repaint.request_repaint_of(viewport_id);
         });
         self.spaces.pending = Some(Pending {
             snapshot,
@@ -431,6 +483,7 @@ impl Velox {
                 let previous = self.tabs.get(self.current).map(|t| t.id);
                 let mut active = self.tabs.len() + pending.snapshot.active;
                 for mut tab in tabs {
+                    tab.attach(ctx.viewport_id());
                     self.next_id += 1;
                     tab.id = self.next_id;
                     if let Some(gap) = pending.destination {
@@ -461,7 +514,9 @@ impl Velox {
             }
             Err(error) => {
                 if self.tabs.is_empty() {
-                    self.open(ctx, self.default_profile(), None);
+                    if self.resume.is_none() {
+                        self.open(ctx, self.default_profile(), None);
+                    }
                     self.spaces.failed_restore = true;
                 }
                 self.error = Some(error.to_string());

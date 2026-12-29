@@ -58,6 +58,54 @@ impl UiTest {
 }
 
 #[test]
+fn picture_queue_keeps_copies_and_discards_only_unused_files() {
+    let mut ui = UiTest::new();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    ui.frame(vec![]);
+    let add = |ui: &mut UiTest| {
+        let img = arboard::ImageData {
+            width: 3,
+            height: 2,
+            bytes: vec![255; 24].into(),
+        };
+        let pic = crate::images::Picture::prepare(&ui.ctx, &dir.path().join("terminal.exe"), &img)
+            .unwrap();
+        let path = pic.file.to_path_buf();
+        let pane = ui.app.active().unwrap();
+        assert!(pane.attachments.add(pic, &pane.session).unwrap().is_none());
+        path
+    };
+    let copied = add(&mut ui);
+    let unused = add(&mut ui);
+    ui.frame(vec![]);
+    let output = ui.frame(vec![]);
+    let at = text_at(&output, "[Image #1]").unwrap() + vec2(4., 4.);
+    assert!(text_at(&output, "[Image #2]").is_some());
+    let click = ui.click(at);
+    assert!(click.platform_output.commands.iter().any(
+        |cmd| matches!(cmd,egui::OutputCommand::CopyText(text) if text==copied.to_str().unwrap())
+    ));
+    ui.frame(vec![Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!(copied.exists());
+    assert!(!unused.exists());
+    assert!(!ui.app.active().unwrap().attachments.pending());
+    let third = add(&mut ui);
+    ui.app.insert_pictures();
+    assert!(third.is_file());
+    assert!(!ui.app.active().unwrap().attachments.pending());
+}
+
+#[test]
 #[cfg(windows)]
 fn an_input_line_near_the_bottom_survives_the_first_paint() {
     let mut ui = UiTest::new();
@@ -125,6 +173,223 @@ fn text_at(output: &FullOutput, label: &str) -> Option<Pos2> {
         Shape::Text(t) if t.galley.text() == label => Some(t.pos),
         _ => None,
     })
+}
+
+#[test]
+fn studio_tree_keyboard_selection_word_deletion_and_file_switch() {
+    let mut ui = UiTest::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("first.rs");
+    fs::write(&path, "привет мир сегодня").unwrap();
+    fs::write(tmp.path().join("second.rs"), "second").unwrap();
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    ui.app.tabs[0].panes[0].session.profile.name = "Test shell";
+    ui.app.tabs[0].panes[0].session.directory = Some(tmp.path().to_owned());
+    ui.app.perform(&ui.ctx, Action::Files, None);
+    let wait = |ui: &mut UiTest, text: &str| {
+        for _ in 0..100 {
+            if text_at(&ui.frame(vec![]), text).is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        let items: Vec<_> = ui
+            .frame(vec![])
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                if let Shape::Text(t) = s.shape {
+                    Some(t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        panic!("missing {text} in {items:?}");
+    };
+    let press = |ui: &mut UiTest, key, modifiers| {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        ui.frame(vec![event(true), event(false)]);
+    };
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    wait(&mut ui, "first.rs");
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    wait(&mut ui, "привет мир сегодня");
+    press(&mut ui, Key::Home, ctrl);
+    press(&mut ui, Key::ArrowRight, ctrl | Modifiers::SHIFT);
+    press(&mut ui, Key::Backspace, Modifiers::NONE);
+    wait(&mut ui, "мир сегодня");
+    press(&mut ui, Key::End, ctrl);
+    press(&mut ui, Key::Backspace, ctrl);
+    wait(&mut ui, "мир ");
+    press(&mut ui, Key::B, ctrl);
+    wait(&mut ui, "second.rs");
+    press(&mut ui, Key::ArrowDown, Modifiers::NONE);
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    wait(&mut ui, "second");
+    press(&mut ui, Key::Tab, ctrl);
+    wait(&mut ui, "мир ");
+    press(&mut ui, Key::S, ctrl);
+    assert_eq!(fs::read_to_string(path).unwrap(), "мир ");
+    press(&mut ui, Key::F11, Modifiers::NONE);
+    wait(&mut ui, "second.rs");
+    press(&mut ui, Key::P, ctrl);
+    ui.frame(vec![Event::Text("scnd".into())]);
+    wait(&mut ui, "second.rs");
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    wait(&mut ui, "second");
+    press(&mut ui, Key::F, ctrl);
+    ui.frame(vec![Event::Text("econd".into())]);
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    ui.frame(vec![Event::Text("ample".into())]);
+    wait(&mut ui, "sample");
+    press(&mut ui, Key::Escape, Modifiers::NONE);
+    press(&mut ui, Key::S, ctrl);
+    press(&mut ui, Key::G, ctrl);
+    ui.frame(vec![Event::Text("1".into())]);
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    assert!(!ui.app.studio.dirty());
+    press(&mut ui, Key::Delete, ctrl);
+    ui.frame(vec![Event::Text("fn main() {".into())]);
+    press(&mut ui, Key::Enter, Modifiers::NONE);
+    ui.frame(vec![Event::Text("test();".into())]);
+    wait(&mut ui, "fn main() {\n    test();");
+    press(&mut ui, Key::A, ctrl);
+    press(&mut ui, Key::Tab, Modifiers::NONE);
+    wait(&mut ui, "    fn main() {\n        test();");
+    press(&mut ui, Key::Tab, Modifiers::SHIFT);
+    wait(&mut ui, "fn main() {\n    test();");
+    press(&mut ui, Key::S, ctrl);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("second.rs")).unwrap(),
+        "fn main() {\n    test();"
+    );
+    assert_eq!(ui.app.tabs.len(), 1);
+    assert!(!ui.app.studio.dirty());
+}
+
+#[test]
+fn studio_keeps_editor_input_out_of_the_shell_and_protects_unsaved_edits() {
+    let mut ui = UiTest::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("тест.txt");
+    fs::write(&path, "hello").unwrap();
+    assert!(!ui.app.settings.git_panel);
+    ui.app.perform(&ui.ctx, Action::Git, None);
+    assert!(ui.app.studio.active.is_none());
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    ui.app.tabs[0].panes[0].session.profile.name = "Test shell";
+    ui.app.tabs[0].panes[0].session.directory = Some(tmp.path().to_owned());
+    ui.frame(vec![]);
+    let full_size = ui.app.tabs[0].pane().session.size;
+    ui.app.perform(&ui.ctx, Action::Files, None);
+    let mut file = None;
+    for _ in 0..100 {
+        file = text_at(&ui.frame(vec![]), "тест.txt");
+        if file.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(full_size.1 > ui.app.tabs[0].pane().session.size.1);
+    ui.click(file.unwrap() + vec2(6., 6.));
+    ui.frame(vec![]);
+    ui.frame(vec![Event::Paste("new\ntext".into())]);
+    assert!(ui.app.panel.is_none());
+    assert!(ui.app.studio.dirty());
+    ui.app.perform(&ui.ctx, Action::Close, None);
+    assert_eq!(ui.app.tabs.len(), 1);
+    assert!(text_at(&ui.frame(vec![]), crate::i18n::tr("Discard edits")).is_some());
+    ui.frame(vec![Event::Key {
+        key: Key::S,
+        physical_key: Some(Key::S),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    }]);
+    assert!(!ui.app.studio.dirty());
+    assert!(fs::read_to_string(path).unwrap().contains("new\ntext"));
+    ui.size = vec2(540., 320.);
+    ui.app.settings.tab_style = 2;
+    ui.frame(vec![]);
+    ui.app.perform(&ui.ctx, Action::Git, None);
+    assert_eq!(ui.app.studio.active, Some(Action::Files));
+    ui.frame(vec![]);
+    ui.app.perform(&ui.ctx, Action::Files, None);
+    assert!(ui.app.studio.active.is_none());
+}
+
+#[test]
+fn studio_graph_opens_patches_and_changed_files_in_the_editor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git.exe")
+            .current_dir(tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(tmp.path().join("notes.txt"), "base text\n").unwrap();
+    git(&["add", "notes.txt"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-m",
+        "Test commit",
+    ]);
+    fs::write(tmp.path().join("notes.txt"), "changed text\n").unwrap();
+    let mut ui = UiTest::new();
+    ui.app.settings.git_panel = true;
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    ui.app.tabs[0].panes[0].session.profile.name = "Test shell";
+    ui.app.tabs[0].panes[0].session.directory = Some(tmp.path().to_owned());
+    ui.app.perform(&ui.ctx, Action::Git, None);
+    let wait_text = |ui: &mut UiTest, text: &str| {
+        for _ in 0..500 {
+            if let Some(pos) = text_at(&ui.frame(vec![]), text) {
+                return pos + vec2(4., 5.);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("missing {text}");
+    };
+    let at = wait_text(&mut ui, "Test commit");
+    ui.click(at);
+    wait_text(&mut ui, "+base text");
+    let at = wait_text(&mut ui, &format!("‹  {}", crate::i18n::tr("Graph")));
+    ui.click(at);
+    let at = wait_text(&mut ui, &format!("{} 1", crate::i18n::tr("Changes")));
+    ui.click(at);
+    let at = wait_text(&mut ui, " M notes.txt");
+    ui.click(at);
+    assert_eq!(ui.app.studio.active, Some(Action::Files));
+    wait_text(&mut ui, "changed text\n");
 }
 
 #[test]

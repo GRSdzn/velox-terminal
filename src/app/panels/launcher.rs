@@ -58,6 +58,7 @@ impl Velox {
             .iter()
             .copied()
             .filter(|&a| a != Action::Commands && (a != Action::Complete || self.settings.hints))
+            .filter(|&a| self.settings.action_enabled(a))
             .map(|a| Entry {
                 title: a.label().into(),
                 detail: self.settings.keys.display(a),

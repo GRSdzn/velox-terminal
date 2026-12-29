@@ -177,6 +177,9 @@ impl Velox {
             {
                 action = Some(TabAction::Run(Action::CloneTab));
             }
+            if ui.button(tr("Move to new window")).clicked() {
+                action = Some(TabAction::MoveWindow);
+            }
             if ui.button(pin).clicked() {
                 action = Some(TabAction::Pin);
             }

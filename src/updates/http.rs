@@ -1,5 +1,5 @@
 //! Synchronous WinHTTP requests, used only by the manual check's worker.
-//! The application only fetches small text responses. Downloads use the user's browser.
+//! Redirects are manual so a release cannot send a download to an arbitrary host.
 use super::{Failure, Response};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -40,7 +40,55 @@ fn check(result: i32) -> Result<(), Failure> {
 }
 
 pub(super) fn get(host: &str, path: &str) -> Result<Response, Failure> {
-    const LIMIT: usize = 512 * 1024;
+    let (status, data) = request(host, path, 512 * 1024, 20, &mut |_| Ok(()))?;
+    let text = String::from_utf8(data).map_err(|_| Failure::Invalid)?;
+    Ok(Response { status, text })
+}
+
+fn asset_location(url: &str) -> Result<(&str, &str), Failure> {
+    let https = url.strip_prefix("https://").ok_or(Failure::Invalid)?;
+    let slash = https.find('/').ok_or(Failure::Invalid)?;
+    let (host, path) = https.split_at(slash);
+    if !matches!(
+        host,
+        "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
+    ) || path.contains(['\\', '#'])
+        || path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(Failure::Invalid);
+    }
+    Ok((host, path))
+}
+
+pub(super) fn download(
+    path: &str,
+    size: usize,
+    mut progress: impl FnMut(usize) -> Result<(), Failure>,
+) -> Result<Vec<u8>, Failure> {
+    let (status, data) = request("github.com", path, size, 120, &mut progress)?;
+    if status == 200 {
+        return Ok(data);
+    }
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(Failure::Unavailable);
+    }
+    let url = std::str::from_utf8(&data).map_err(|_| Failure::Invalid)?;
+    let (host, path) = asset_location(url)?;
+    progress(0)?;
+    let (status, data) = request(host, path, size, 120, &mut progress)?;
+    if status != 200 {
+        return Err(Failure::Unavailable);
+    }
+    Ok(data)
+}
+
+fn request(
+    host: &str,
+    path: &str,
+    limit: usize,
+    timeout: u64,
+    progress: &mut dyn FnMut(usize) -> Result<(), Failure>,
+) -> Result<(u32, Vec<u8>), Failure> {
     let host = wide(host);
     let path = wide(path);
     let started = Instant::now();
@@ -90,9 +138,9 @@ pub(super) fn get(host: &str, path: &str) -> Result<Response, Failure> {
             &mut len,
             null_mut(),
         ))?;
-        let mut text = String::new();
+        let mut data = Vec::new();
         if (300..400).contains(&status) {
-            let mut location = [0u16; 512];
+            let mut location = [0u16; 8192];
             len = size_of_val(&location) as u32;
             check(WinHttpQueryHeaders(
                 request.0,
@@ -102,13 +150,13 @@ pub(super) fn get(host: &str, path: &str) -> Result<Response, Failure> {
                 &mut len,
                 null_mut(),
             ))?;
-            text =
-                String::from_utf16(&location[..len as usize / 2]).map_err(|_| Failure::Invalid)?;
+            data = String::from_utf16(&location[..len as usize / 2])
+                .map_err(|_| Failure::Invalid)?
+                .into_bytes();
         } else if status == 200 {
-            let mut data = Vec::new();
-            let mut buf = [0u8; 8192];
+            let mut buf = [0u8; 32768];
             loop {
-                if started.elapsed() > Duration::from_secs(20) {
+                if started.elapsed() > Duration::from_secs(timeout) {
                     return Err(Failure::Network);
                 }
                 let mut n = 0;
@@ -121,13 +169,27 @@ pub(super) fn get(host: &str, path: &str) -> Result<Response, Failure> {
                 if n == 0 {
                     break;
                 }
-                if data.len() + n as usize > LIMIT {
+                if data.len() + n as usize > limit {
                     return Err(Failure::Invalid);
                 }
                 data.extend_from_slice(&buf[..n as usize]);
+                progress(data.len())?;
             }
-            text = String::from_utf8(data).map_err(|_| Failure::Invalid)?;
         }
-        Ok(Response { status, text })
+        Ok((status, data))
+    }
+}
+
+#[test]
+fn rejects_untrusted_asset_redirects() {
+    assert!(asset_location("https://release-assets.githubusercontent.com/file?key=value").is_ok());
+    for url in [
+        "http://objects.githubusercontent.com/asset",
+        "https://objects.githubusercontent.com.evil.example/a",
+        "https://objects.githubusercontent.com@evil.example/a",
+        "https://objects.githubusercontent.com/a\r\nx",
+        "file:///C:/bad",
+    ] {
+        assert!(asset_location(url).is_err());
     }
 }

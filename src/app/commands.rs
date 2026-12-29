@@ -69,6 +69,10 @@ impl Velox {
         use Action::*;
         match action {
             Workspaces => self.toggle(Panel::Workspaces),
+            Files | Git => {
+                self.focus_mode = false;
+                self.studio.toggle(action, &self.settings);
+            }
             ZoomPane => {
                 if let Some(tab) = self.tabs.get_mut(self.current).filter(|tab| tab.group()) {
                     tab.zoomed = !tab.zoomed;
@@ -86,6 +90,7 @@ impl Velox {
                 }
             }
             Reopen => self.reopen(ctx),
+            NewWindow => self.new_window = Some(desktop::NewWindow::Empty),
             New => self.open(ctx, self.default_profile(), None),
             Close if self.panel == Some(Panel::Settings) => self.close_settings(),
             Close | PinTab if self.strip.marked.len() > 1 => {
@@ -214,6 +219,8 @@ impl Velox {
                     self.paste_request(s);
                 } else if let Ok(s) = clipboard_win::get_clipboard_string() {
                     self.paste_request(s);
+                } else if crate::images::available() {
+                    self.paste_image(ctx, false);
                 }
             }
             Larger | Smaller | Reset => {
@@ -279,6 +286,7 @@ impl Velox {
                 });
                 if let Some(
                     a @ (Action::New
+                    | Action::NewWindow
                     | Action::MoveLeft
                     | Action::MoveRight
                     | Action::Next
@@ -315,6 +323,29 @@ impl Velox {
             }
             return;
         }
+        if self.studio.keyboard(ctx, &self.settings) {
+            return;
+        }
+        if let Some(pane) = self.active().filter(|p| p.attachments.pending()) {
+            let key = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    Event::Key {
+                        key: key @ (Key::Escape | Key::Backspace | Key::Tab | Key::Enter),
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() => Some(*key),
+                    _ => None,
+                })
+            });
+            if let Some(key) = key {
+                if pane.attachments.key(key) {
+                    self.insert_pictures();
+                }
+                ctx.request_repaint();
+                return;
+            }
+        }
         if !self.strip.marked.is_empty() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.strip.marked.clear();
             return;
@@ -339,7 +370,10 @@ impl Velox {
                     self.completion_key = None;
                 }
             }
-            if let Some(a) = chord(&event, mods).and_then(|c| self.settings.keys.lookup(c)) {
+            if let Some(a) = chord(&event, mods)
+                .and_then(|c| self.settings.keys.lookup(c))
+                .filter(|&a| self.settings.action_enabled(a))
+            {
                 if matches!(event, Event::Key { repeat: true, .. })
                     && !matches!(
                         a,

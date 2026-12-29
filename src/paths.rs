@@ -21,7 +21,7 @@ pub fn drop_position(ctx: &egui::Context) -> Option<Pos2> {
     ctx.input(|i| i.pointer.hover_pos())
 }
 
-fn quote(profile: &str, path: &Path) -> Option<String> {
+pub(crate) fn quote(profile: &str, path: &Path) -> Option<String> {
     let path = path.to_str()?;
     if path.chars().any(|c| c.is_control() || c == '"') {
         return None;

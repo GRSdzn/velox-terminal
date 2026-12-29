@@ -76,7 +76,10 @@ macro_rules! commands {
 
 commands! {
     New=>("New tab","Ctrl+Shift+T"),
+    NewWindow=>("New window","Ctrl+Shift+N"),
     Workspaces=>("Workspaces","Ctrl+Shift+S"),
+    Files=>("Files and editor","Ctrl+Alt+E"),
+    Git=>("Git graph and branches","Ctrl+Alt+G"),
     CloneTab=>("Duplicate tab","Ctrl+Alt+D"),
     MoveLeft=>("Move tab left","Ctrl+Shift+PageUp"),
     MoveRight=>("Move tab right","Ctrl+Shift+PageDown"),
@@ -121,7 +124,7 @@ commands! {
     PageDown=>("Page down","Shift+PageDown"),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Bindings(Vec<Option<Chord>>);
 impl Default for Bindings {
     fn default() -> Self {

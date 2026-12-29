@@ -1,7 +1,9 @@
 mod browser;
 mod commands;
+pub(crate) mod desktop;
 mod notices;
 mod spaces;
+mod studio;
 mod workspace;
 use crate::{
     keys::{Action, Chord},
@@ -92,8 +94,16 @@ enum Page {
 }
 
 pub struct Velox {
+    studio: studio::Studio,
     spaces: spaces::Spaces,
+    new_window: Option<desktop::NewWindow>,
+    startup_dir: Option<PathBuf>,
+    multiple_windows: bool,
     updates: crate::updates::Updates,
+    installer: crate::updates::Installer,
+    restarting: Option<crate::updates::restart::Swap>,
+    resume: Option<crate::updates::restart::Resume>,
+    update_exit: bool,
     notice: Option<notices::Notice>,
     settings_open: bool,
     strip: tabs::Strip,
@@ -129,11 +139,16 @@ pub struct Velox {
 }
 
 impl Velox {
-    pub fn new(cc: &eframe::CreationContext<'_>, folder_launch: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        folder_launch: bool,
+        resume: Option<crate::updates::restart::Resume>,
+    ) -> Self {
         let ctx = &cc.egui_ctx;
         ctx.set_theme(egui::Theme::Dark);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut app = Self::empty(Settings::load());
+        app.resume = resume;
         let custom = load_font(&app.settings.custom_font).ok();
         if custom.is_none() {
             if app.settings.face == 2 {
@@ -154,8 +169,16 @@ impl Velox {
 
     fn empty(settings: Settings) -> Self {
         Self {
+            studio: Default::default(),
             spaces: Default::default(),
+            new_window: None,
+            startup_dir: None,
+            multiple_windows: false,
             updates: Default::default(),
+            installer: Default::default(),
+            restarting: None,
+            resume: None,
+            update_exit: false,
             notice: None,
             settings_open: false,
             strip: tabs::Strip::default(),
@@ -212,7 +235,8 @@ impl Velox {
         let directory = self
             .active()
             .and_then(|p| p.session.directory.clone())
-            .filter(|dir| crate::project::local(dir) && dir.is_dir());
+            .filter(|dir| crate::project::local(dir) && dir.is_dir())
+            .or_else(|| self.startup_dir.clone());
         let viewport = self.launch_viewport(ctx);
         let size = match (split, self.tabs.get(self.current)) {
             (Some(mode), Some(tab)) => {
@@ -299,6 +323,9 @@ impl Velox {
     }
 
     fn remove_tab(&mut self, ctx: &Context, index: usize) {
+        if self.tabs.len() == 1 && self.protect_editor(ctx) {
+            return;
+        }
         self.strip.marked.retain(|&id| id != self.tabs[index].id);
         let previous = (self.settings.return_previous && index == self.current)
             .then_some(self.previous)
@@ -327,7 +354,11 @@ impl Velox {
             .count()
     }
 
-    fn request_close(&mut self, ctx: &Context) {
+    fn request_close(&mut self, ctx: &Context) -> bool {
+        if self.protect_editor(ctx) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return false;
+        }
         if !self.close_approved && self.settings.confirm_exit && self.running() > 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.closing = None;
@@ -335,14 +366,16 @@ impl Velox {
             self.capture = None;
             self.drag.source = None;
             ctx.request_repaint();
-            return;
+            return false;
         }
         if let Err(e) = self.save_session() {
             self.error = Some(e.to_string());
             self.spaces.failed_restore = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.request_repaint();
+            return false;
         }
+        true
     }
 
     fn save(&mut self) {
@@ -405,6 +438,32 @@ impl Velox {
         self.panel = (self.panel != Some(panel)).then_some(panel);
         if panel == Panel::Find {
             self.search.reset();
+        }
+    }
+
+    fn paste_image(&mut self, ctx: &Context, to_editor: bool) {
+        if let Some(doc) = self.studio.image_target(ctx).filter(|_| to_editor) {
+            match crate::images::paste_document(doc) {
+                Ok(text) => ctx.input_mut(|i| i.events.push(Event::Paste(text))),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        } else if let Some(pane) = self.active() {
+            match crate::images::Picture::from_clipboard(ctx)
+                .and_then(|pic| pane.attachments.add(pic, &pane.session))
+            {
+                Ok(Some(encoded)) => pane.send(encoded),
+                Ok(None) => ctx.request_repaint(),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+    }
+
+    fn insert_pictures(&mut self) {
+        if let Some(pane) = self.active() {
+            match pane.attachments.insert(pane.session.profile.name) {
+                Ok(text) => self.paste(&text),
+                Err(e) => self.error = Some(e.to_string()),
+            }
         }
     }
 
@@ -471,7 +530,7 @@ impl Velox {
         let frame = egui::Frame::NONE.fill(theme.panel);
         let focus = self.focus_mode && self.panel != Some(Panel::Settings);
         if !focus {
-            egui::TopBottomPanel::top("tabs")
+            egui::TopBottomPanel::top(egui::Id::new(("tabs", ctx.viewport_id())))
                 .show_separator_line(false)
                 .exact_height(chrome::HEADER)
                 .frame(frame)
@@ -481,7 +540,7 @@ impl Velox {
                     }
                     self.header(ui, ctx, theme);
                 });
-            egui::TopBottomPanel::bottom("status")
+            egui::TopBottomPanel::bottom(egui::Id::new(("status", ctx.viewport_id())))
                 .show_separator_line(false)
                 .exact_height(chrome::FOOTER)
                 .frame(frame)
@@ -500,9 +559,9 @@ impl Velox {
                 });
             if self.settings.tab_style == 2 {
                 let side = if self.settings.sidebar_right {
-                    egui::SidePanel::right("sidebar-right")
+                    egui::SidePanel::right(egui::Id::new(("sidebar-right", ctx.viewport_id())))
                 } else {
-                    egui::SidePanel::left("sidebar")
+                    egui::SidePanel::left(egui::Id::new(("sidebar", ctx.viewport_id())))
                 };
                 side.exact_width(chrome::sidebar_width(screen, &self.settings))
                     .resizable(false)
@@ -515,6 +574,20 @@ impl Velox {
                         self.sidebar(ui, theme);
                     });
             }
+        }
+        if self.panel.is_none() && self.active().is_some_and(|p| p.attachments.pending()) {
+            let bar =
+                egui::TopBottomPanel::bottom(egui::Id::new(("attachments", ctx.viewport_id())))
+                    .frame(egui::Frame::NONE.fill(theme.surface()).inner_margin(6))
+                    .show(ctx, |ui| {
+                        self.active().is_some_and(|p| p.attachments.bar(ui, theme))
+                    });
+            if bar.inner {
+                self.insert_pictures();
+            }
+        }
+        if !focus && self.panel != Some(Panel::Settings) {
+            self.studio_panel(ctx, theme);
         }
         let mut background = colors[palette::BACKGROUND];
         if !self.window.alpha_unavailable {
@@ -560,20 +633,72 @@ impl Velox {
     }
 }
 
-impl eframe::App for Velox {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.; 4]
-    }
-
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        self.render(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.request_close(ctx);
+impl Velox {
+    fn update_window(&mut self, ctx: &Context, hwnd: isize, primary: bool) -> bool {
+        if self.update_exit {
+            return true;
         }
-        self.window.update(frame, ctx, &self.settings);
+        if let Some(swap) = &mut self.restarting {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.centered_and_justified(|ui| ui.heading(crate::i18n::tr("Restarting Velox…")));
+            });
+            match swap.poll() {
+                Some(Ok(())) => {
+                    self.update_exit = true;
+                    return true;
+                }
+                Some(Err(message)) => {
+                    self.restarting = None;
+                    self.installer.error = Some(message);
+                }
+                None => {}
+            }
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(70));
+            return false;
+        }
+        if crate::images::take(hwnd)
+            && self.panel.is_none()
+            && !ctx.memory(|m| m.any_popup_open())
+            && !chrome::context_open(ctx)
+            && self.drag.source.is_none()
+            && (ctx.memory(|m| m.focused().is_none()) || self.studio.image_target(ctx).is_some())
+        {
+            self.paste_image(ctx, true);
+        }
+        self.render(ctx);
+        if self.resume.is_some() && !self.spaces.loading() {
+            let resume = self.resume.take().unwrap();
+            if self.spaces.failed_restore || self.tabs.is_empty() || resume.ready().is_err() {
+                self.update_exit = true;
+                return true;
+            }
+            self.notice(crate::i18n::tr("Velox was updated"));
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.installer.cancel();
+            if self.request_close(ctx) {
+                return true;
+            }
+        }
+        self.window.update(hwnd, ctx, &self.settings, primary);
+        if self.panel != Some(Panel::Settings) || self.page != Page::Updates {
+            self.installer.cancel();
+        } else if let Some(bytes) = self.installer.poll(ctx) {
+            match self.start_update(&bytes) {
+                Ok(swap) => {
+                    self.window.release_shortcut();
+                    self.restarting = Some(swap);
+                }
+                Err(message) => self.installer.error = Some(message),
+            }
+            ctx.request_repaint();
+        }
         use crate::window::Dialog;
         if let Some(kind) = self.window.dialog.take() {
-            if let Some(path) = crate::window::file_dialog(frame, kind) {
+            if let Some(path) = crate::window::file_dialog(hwnd, kind) {
                 match kind {
                     Dialog::Export => {
                         self.error = self.settings.export(&path).err().map(|e| e.to_string());
@@ -623,9 +748,10 @@ impl eframe::App for Velox {
                 ctx.request_repaint_after(remaining);
             }
         }
+        false
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn flush_settings(&mut self) {
         if self.save_at.is_some() {
             Velox::save(self);
         }
@@ -1239,6 +1365,7 @@ mod tests {
             notes: "## Changes\n- Test release".into(),
             setup: Some(format!("{base}setup.exe")),
             portable: Some(format!("{base}portable.zip")),
+            package: None,
         });
         render(&ctx, &mut app, vec![]);
         for (x, name) in [(380., "setup.exe"), (720., "portable.zip")] {

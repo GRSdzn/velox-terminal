@@ -2,8 +2,38 @@ mod dropdown;
 
 use crate::config::Settings;
 use eframe::egui::{Context, ViewportCommand, WindowLevel};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Graphics::{Dwm::*, Gdi::*};
+use std::sync::LazyLock;
+use windows_sys::core::w;
+use windows_sys::Win32::{
+    Foundation::HWND,
+    Graphics::{Dwm::*, Gdi::*},
+    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+};
+
+// Snap is a separate window state, even when the window reports SW_SHOWNORMAL.
+// Resolve once so Velox can still launch on Windows 10 before version 1903.
+fn is_snapped(hwnd: HWND) -> bool {
+    type IsWindowArranged = unsafe extern "system" fn(HWND) -> windows_sys::core::BOOL;
+    static ARRANGED: LazyLock<Option<IsWindowArranged>> = LazyLock::new(|| {
+        // SAFETY: user32 is linked for the process lifetime. The signature
+        // matches the documented BOOL IsWindowArranged(HWND) export.
+        unsafe {
+            let module = GetModuleHandleW(w!("user32.dll"));
+            let proc = GetProcAddress(module, c"IsWindowArranged".as_ptr().cast())?;
+            let check: IsWindowArranged = std::mem::transmute(proc);
+            Some(check)
+        }
+    });
+    // SAFETY: this is the current viewport's live handle on its UI thread.
+    ARRANGED.is_some_and(|check| unsafe { check(hwnd) != 0 })
+}
+
+fn rounded_corners(enabled: bool, viewport: &eframe::egui::ViewportInfo, snapped: bool) -> bool {
+    enabled
+        && !snapped
+        && !viewport.maximized.unwrap_or(false)
+        && !viewport.fullscreen.unwrap_or(false)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Dialog {
@@ -21,8 +51,7 @@ pub struct Window {
     pub theme_error: Option<&'static str>,
     pub font_error: Option<&'static str>,
     pub blur_failed: bool,
-    blur: Option<bool>,
-    initialized: bool,
+    composition: Option<(isize, u8, bool)>,
     pub alpha_unavailable: bool,
     topmost: Option<bool>,
     corners: Option<(bool, i32, i32, i32)>,
@@ -30,6 +59,10 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn release_shortcut(&mut self) {
+        self.dropdown = Default::default();
+    }
+
     pub fn toggle_dropdown(&mut self) {
         self.dropdown.toggle();
     }
@@ -42,15 +75,12 @@ impl Window {
         self.dropdown.shortcut_failed()
     }
 
-    pub fn update(&mut self, frame: &eframe::Frame, ctx: &Context, settings: &Settings) {
-        let Ok(handle) = frame.window_handle() else {
-            return;
-        };
-        let RawWindowHandle::Win32(win) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = win.hwnd.get() as _;
-        self.dropdown.update(hwnd, ctx, settings);
+    pub fn update(&mut self, handle: isize, ctx: &Context, settings: &Settings, primary: bool) {
+        let hwnd = handle as _;
+        self.dropdown.update(hwnd, ctx, settings, primary);
+        if self.composition.is_none_or(|(h, _, _)| h != handle) {
+            crate::images::listen(handle);
+        }
         let topmost = settings.topmost || self.dropdown_active();
         if self.topmost != Some(topmost) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if topmost {
@@ -60,7 +90,20 @@ impl Window {
             }));
             self.topmost = Some(topmost);
         }
-        if !self.initialized {
+        let alpha = settings.transparency_for(ctx.input(|i| i.focused));
+        let blur = settings.blur && alpha > 0;
+        let next = (handle, alpha, blur);
+        if self.composition != Some(next) {
+            // The slider runs after the background has already been painted.
+            // Always schedule the matching frame, even when blur is unchanged.
+            ctx.request_repaint();
+        }
+        let previous = self.composition.replace(next);
+        if previous.map(|(h, a, b)| (h, a > 0, b)) != Some((handle, alpha > 0, blur)) {
+            // Disabling an accent can reset DWM's per-pixel composition.
+            if previous.is_some_and(|(_, _, b)| b) && !blur {
+                set_blur(hwnd, false);
+            }
             // Use DWM composition with the normal 8-bit alpha framebuffer.
             // Requesting WGL_TRANSPARENT_ARB instead requires a colour-key format
             // that many Windows OpenGL drivers don't expose.
@@ -81,24 +124,12 @@ impl Window {
                     result < 0
                 }
             };
-            self.initialized = true;
+            self.blur_failed = blur && !set_blur(hwnd, true);
         }
-
-        let blur = settings.blur
-            && (settings.transparency > 0
-                || (settings.separate_inactive && settings.inactive_transparency > 0));
-        if self.blur != Some(blur) {
-            if blur || self.blur.is_some() {
-                self.blur_failed = !set_blur(hwnd, blur) && blur;
-                ctx.request_repaint();
-            }
-            self.blur = Some(blur);
-        }
-        let rounded = settings.rounded
-            && ctx.input(|i| {
-                let v = i.viewport();
-                !v.maximized.unwrap_or(false) && !v.fullscreen.unwrap_or(false)
-            });
+        // A window can snap or detach without changing size. Check its state
+        // before comparing the cached shape for both DWM and the Win10 region.
+        let snapped = settings.rounded && is_snapped(hwnd);
+        let rounded = ctx.input(|i| rounded_corners(settings.rounded, i.viewport(), snapped));
         let scale = ctx.pixels_per_point();
         let size = ctx.screen_rect().size() * scale;
         let width = size.x.round() as i32;
@@ -131,7 +162,7 @@ impl Window {
         }
         // Windows 10 does not support DWMWA_WINDOW_CORNER_PREFERENCE.
         // SAFETY: SetWindowRgn takes ownership on success only. A null region
-        // restores rectangular bounds when maximizing or entering fullscreen.
+        // restores rectangular bounds for Snap, maximize and fullscreen.
         unsafe {
             if rounded {
                 let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
@@ -145,9 +176,7 @@ impl Window {
     }
 }
 
-fn set_blur(hwnd: windows_sys::Win32::Foundation::HWND, enabled: bool) -> bool {
-    use windows_sys::core::w;
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+fn set_blur(hwnd: HWND, enabled: bool) -> bool {
     // Windows 11 22H2+ provides a documented desktop acrylic backdrop.
     let mode = if enabled {
         DWMSBT_TRANSIENTWINDOW
@@ -190,12 +219,8 @@ fn set_blur(hwnd: windows_sys::Win32::Foundation::HWND, enabled: bool) -> bool {
     }
 }
 
-pub fn file_dialog(frame: &eframe::Frame, kind: Dialog) -> Option<String> {
-    use windows_sys::core::w;
+pub fn file_dialog(handle: isize, kind: Dialog) -> Option<String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let RawWindowHandle::Win32(win) = frame.window_handle().ok()?.as_raw() else {
-        return None;
-    };
     let mut buf = vec![0u16; 32768];
     let save = kind == Dialog::Export;
     if save {
@@ -205,7 +230,7 @@ pub fn file_dialog(frame: &eframe::Frame, kind: Dialog) -> Option<String> {
     }
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: win.hwnd.get() as _,
+        hwndOwner: handle as _,
         lpstrDefExt: if save { w!("json") } else { std::ptr::null() },
         lpstrFilter: match kind {
             Dialog::Theme => match crate::i18n::language() {
@@ -244,4 +269,18 @@ pub fn file_dialog(frame: &eframe::Frame, kind: Dialog) -> Option<String> {
         return None;
     }
     String::from_utf16(&buf[..buf.iter().position(|&x| x == 0)?]).ok()
+}
+
+#[test]
+fn snap_temporarily_squares_a_floating_window_without_a_resize() {
+    let mut viewport = eframe::egui::ViewportInfo::default();
+    assert!(rounded_corners(true, &viewport, false));
+    assert!(!rounded_corners(true, &viewport, true));
+    assert!(rounded_corners(true, &viewport, false));
+    assert!(!rounded_corners(false, &viewport, false));
+    viewport.maximized = Some(true);
+    assert!(!rounded_corners(true, &viewport, false));
+    viewport.maximized = Some(false);
+    viewport.fullscreen = Some(true);
+    assert!(!rounded_corners(true, &viewport, false));
 }

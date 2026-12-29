@@ -587,7 +587,7 @@ impl Velox {
             .or_else(|| self.tabs.iter().find(|t| t.id != source).map(|t| t.id))
     }
 
-    fn extract(&mut self, source: Source) -> Tab {
+    pub(super) fn extract(&mut self, source: Source) -> Tab {
         let idx = self.tabs.iter().position(|t| t.id == source.tab).unwrap();
         if let Some(member) = source.member.filter(|_| self.tabs[idx].group()) {
             self.next_id += 1;
@@ -766,7 +766,11 @@ impl Velox {
         self.sort_pins();
     }
 
-    fn tab_target(&self, src: Option<Source>, pos: Pos2) -> Option<(DropTarget, Rect, String)> {
+    pub(super) fn tab_target(
+        &self,
+        src: Option<Source>,
+        pos: Pos2,
+    ) -> Option<(DropTarget, Rect, String)> {
         let side = self.settings.tab_style == 2;
         for &(slot, r, top) in &self.drag.slots {
             let mut hit = r.with_min_y(top).expand(2.);
@@ -976,12 +980,20 @@ impl Velox {
         let Some(source) = self.drag.source else {
             return;
         };
-        if ctx.input(|i| i.key_pressed(Key::Escape) || !i.focused) {
+        if ctx.input(|i| {
+            i.key_pressed(Key::Escape) || i.events.contains(&Event::WindowFocused(false))
+        }) {
             self.drag.source = None;
             return;
         }
-        let Some(pos) = ctx.pointer_interact_pos() else {
-            self.drag.source = None;
+        let Some(pos) = ctx
+            .pointer_interact_pos()
+            .filter(|p| ctx.screen_rect().contains(*p))
+        else {
+            // Keep the grab while Win32 routes captured events outside our client area.
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                self.drag.source = None;
+            }
             return;
         };
         let whole = match source {

@@ -17,6 +17,7 @@ struct Running {
 #[derive(Default)]
 pub struct Activity {
     discarded: usize,
+    codex: bool,
     running: Option<Running>,
     output: Option<std::ops::Range<usize>>,
     pub last: Option<Completion>,
@@ -55,7 +56,16 @@ impl Activity {
         }
     }
 
+    pub fn codex(&self, screen: &Screen) -> bool {
+        self.codex && screen.bracketed_paste() && screen.scrollback() == 0
+    }
+
     pub fn observe(&mut self, screen: &mut Screen, profile: &str) -> bool {
+        if self.codex
+            && (!screen.bracketed_paste() || crate::hints::prompt(screen, profile).is_some())
+        {
+            self.codex = false;
+        }
         if let Some(run) = &self.running {
             let end = self.row(screen);
             if !run.marked && end >= run.first && !screen.alternate_screen() {
@@ -121,6 +131,12 @@ impl vt100::Callbacks for Activity {
         }
     }
     fn unhandled_osc(&mut self, screen: &mut Screen, params: &[&[u8]]) {
+        // Codex CLI advertises its activity with OSC 7501. Never guess based
+        // on a command in the scrollback or a process in a different tab.
+        if let [b"7501", fields, ..] = params {
+            self.codex = fields.split(|&b| b == b':').any(|kv| kv == b"app=codex");
+            return;
+        }
         // OSC 133 and VS Code's OSC 633 carry an exit status. Prompt detection alone never does.
         if screen.alternate_screen() || !matches!(params.first(), Some(&b"133" | &b"633")) {
             return;
@@ -150,6 +166,21 @@ impl vt100::Callbacks for Activity {
 #[cfg(test)]
 mod tests {
     use crate::session::new_parser;
+
+    #[test]
+    fn codex_uses_activity_signals_only_in_bracketed_mode() {
+        let mut p = new_parser(5, 64, 5);
+        p.process(b"PS D:\\> codex\r\n");
+        assert!(!p.callbacks().codex(p.screen()));
+        p.process(b"\x1b[?2004h\x1b]7501;state=idle:app=codex\x1b\\");
+        assert!(p.callbacks().codex(p.screen()));
+        p.process(b"\x1b[?2004l");
+        let (s, a) = p.screen_and_callbacks_mut();
+        a.observe(s, "PowerShell");
+        assert!(!a.codex(s));
+        p.process(b"\x1b[?2004h\x1b]7501;state=idle:app=other\x07");
+        assert!(!p.callbacks().codex(p.screen()));
+    }
 
     #[test]
     fn detect_prompt_and_copy_across_pages_without_moving_scroll() {

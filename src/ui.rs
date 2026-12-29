@@ -250,6 +250,7 @@ pub enum Icon {
     More,
     Palette,
     Folder,
+    Branch,
     Commands,
     Stack,
     Detach,
@@ -263,6 +264,7 @@ pub enum Icon {
     Gear,
     Tune,
     Update,
+    Refresh,
     Pin,
     Chevron,
     Maximize,
@@ -316,6 +318,17 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
             line(-5., 2., 5., 2.);
             line(0., 2., 0., 7.);
         }
+        Refresh => {
+            let points = (0..=24)
+                .map(|i| {
+                    let angle = -0.5 + i as f32 * 0.21;
+                    at + vec2(angle.cos(), angle.sin()) * 6.
+                })
+                .collect();
+            p.add(Shape::line(points, stroke));
+            line(1., -7., 5.4, -3.);
+            line(5.4, -3., 6., -8.);
+        }
         Update => {
             line(0., -7., 0., 3.);
             line(-4., -1., 0., 3.);
@@ -329,6 +342,14 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
                 line(-7., y, x - 2., y);
                 line(x + 2., y, 7., y);
                 p.circle_stroke(at + vec2(x, y), 1.75, stroke);
+            }
+        }
+        Branch => {
+            line(-4., -4., -4., 4.);
+            line(-4., 2., 4., -1.);
+            line(4., -1., 4., -4.);
+            for (x, y) in [(-4., -5.), (-4., 5.), (4., -5.)] {
+                p.circle_filled(at + vec2(x, y), 2.2, color);
             }
         }
         Folder => {

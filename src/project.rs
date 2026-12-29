@@ -69,7 +69,7 @@ fn small_file(path: &Path) -> Option<String> {
     Some(s.trim().to_owned())
 }
 
-fn git_dir(git: &Path) -> Option<PathBuf> {
+pub(crate) fn git_dir(git: &Path) -> Option<PathBuf> {
     if !local(git) {
         return None;
     }
@@ -451,11 +451,12 @@ impl Project {
             return;
         }
         let (tx, rx) = mpsc::channel();
+        let id = ctx.viewport_id();
         let ui = ctx.clone();
         self.pending = Some(rx);
         std::thread::spawn(move || {
             if tx.send(scan(&key.0, key.1.as_deref(), key.2)).is_ok() {
-                ui.request_repaint()
+                ui.request_repaint_of(id)
             }
         });
     }

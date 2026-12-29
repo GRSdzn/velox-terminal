@@ -6,12 +6,13 @@ use crate::{
 };
 use egui::{CursorIcon, Id, PopupCloseBehavior, Response};
 
-fn list_id() -> Id {
-    Id::new("velox-tab-list")
+fn list_id(ctx: &Context) -> Id {
+    Id::new(("velox-tab-list", ctx.viewport_id()))
 }
 
 pub(super) fn list_open(ctx: &egui::Context) -> bool {
-    ctx.memory(|m| m.is_popup_open(list_id()))
+    let id = list_id(ctx);
+    ctx.memory(|m| m.is_popup_open(id))
 }
 
 fn popup(ui: &Ui, mut anchor: Response, id: Id, width: f32, contents: impl FnOnce(&mut Ui)) {
@@ -55,14 +56,15 @@ impl Velox {
         }
         self.strip.query.clear();
         self.strip.result = self.session_position().0;
-        ctx.memory_mut(|m| m.open_popup(list_id()));
+        let id = list_id(ctx);
+        ctx.memory_mut(|m| m.open_popup(id));
     }
 
     // Keep the terminal grid unchanged when the header is hidden in focus mode.
     pub(super) fn focus_tab_list(&mut self, ui: &Ui, t: Theme) {
         let anchor = box_at(ui.max_rect().center().x + 195., 0., 1., 1.);
-        let hit = ui.interact(anchor, list_id().with("focus"), Sense::hover());
-        popup(ui, hit, list_id(), 392., |ui| self.tabs_list(ui, t));
+        let hit = ui.interact(anchor, list_id(ui.ctx()).with("focus"), Sense::hover());
+        popup(ui, hit, list_id(ui.ctx()), 392., |ui| self.tabs_list(ui, t));
     }
 
     pub(super) fn tools_menu(&mut self, ui: &Ui, rect: Rect, t: Theme) {
@@ -99,6 +101,7 @@ impl Velox {
                         (Icon::Maximize, Action::Focus),
                         (Icon::Tune, Action::Quick),
                         (Icon::Gear, Action::Settings),
+                        (Icon::Maximize, Action::NewWindow),
                     ]
                     .into_iter()
                     .enumerate()
@@ -146,7 +149,7 @@ impl Velox {
     }
 
     pub(super) fn tab_switcher(&mut self, ui: &Ui, r: Rect, arrows: bool, t: Theme) {
-        let id = list_id();
+        let id = list_id(ui.ctx());
         let open = list_open(ui.ctx());
         if arrows {
             for (right, x, glyph, action) in [

@@ -19,6 +19,8 @@ impl Page {
                 Icon::Gear,
                 &[
                     "Language",
+                    "Optional features",
+                    "Git graph and branches",
                     "Tab layout",
                     "Accordion",
                     "Open next to active tab",
@@ -1007,6 +1009,16 @@ impl Velox {
             at.y,
             Stroke::new(1_f32, t.line()),
         );
+        ui.add_space(8.);
+        caption(ui, tr("Optional features"), t);
+        let mut git = self.settings.git_panel;
+        if customization::switch(ui, t, tr("Git graph and branches"), &mut git) {
+            if let Err(e) = self.settings.set_git_panel(git) {
+                self.error = Some(e.to_string());
+            } else if !git {
+                self.studio.disable_git();
+            }
+        }
         ui.add_space(8.);
         caption(ui, crate::i18n::tr("Default profile"), t);
         let default = self.default_profile();

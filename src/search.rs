@@ -170,6 +170,7 @@ impl Search {
             self.scheduled = None;
             let options = self.options.clone();
             let parser = session.parser.clone();
+            let viewport_id = ctx.viewport_id();
             let ctx = ctx.clone();
             let (tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -180,7 +181,7 @@ impl Search {
             std::thread::spawn(move || {
                 let results = options.scan(&parser, &cancel);
                 if tx.send(results).is_ok() {
-                    ctx.request_repaint();
+                    ctx.request_repaint_of(viewport_id);
                 }
             });
         }
