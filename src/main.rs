@@ -5,6 +5,7 @@ mod i18n;
 mod activity;
 mod app;
 mod config;
+mod diagnostics;
 mod hints;
 mod images;
 mod input;

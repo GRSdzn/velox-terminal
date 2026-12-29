@@ -69,7 +69,8 @@ impl Velox {
         use Action::*;
         match action {
             Workspaces => self.toggle(Panel::Workspaces),
-            Files | Git => {
+            Targets => self.start_targets(ctx),
+            Files | Git | Timeline | Problems => {
                 self.focus_mode = false;
                 self.studio.toggle(action, &self.settings);
             }
@@ -323,7 +324,10 @@ impl Velox {
             }
             return;
         }
-        if self.studio.keyboard(ctx, &self.settings) {
+        if self.target_key(ctx)
+            || self.problem_key(ctx)
+            || self.studio.keyboard(ctx, &self.settings)
+        {
             return;
         }
         if let Some(pane) = self.active().filter(|p| p.attachments.pending()) {
@@ -389,7 +393,7 @@ impl Velox {
                 }
                 skip_alt_text = matches!(event,Event::Key{modifiers,..} if modifiers.alt);
                 self.perform(ctx, a, Some(event));
-                if self.panel.is_some() || tab_menu::list_open(ctx) {
+                if a == Action::Targets || self.panel.is_some() || tab_menu::list_open(ctx) {
                     break;
                 }
                 continue;

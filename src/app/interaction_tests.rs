@@ -29,7 +29,12 @@ impl UiTest {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+        self.modified(events, Modifiers::NONE)
+    }
+
+    fn modified(&mut self, events: Vec<Event>, modifiers: Modifiers) -> FullOutput {
         let mut input = RawInput {
+            modifiers,
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events,
             ..Default::default()
@@ -55,6 +60,192 @@ impl UiTest {
         self.button(pos, true);
         self.button(pos, false)
     }
+}
+
+#[test]
+fn ctrl_hover_and_click_route_links_without_sending_input() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Мой отчёт.md");
+    fs::write(&path, "один\nдва\nтри").unwrap();
+    let file = path.display().to_string().replace('\\', "/");
+    let mut ui = UiTest::new();
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d", "/c", "exit"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    for _ in 0..100 {
+        if ui.app.tabs[0]
+            .pane()
+            .session
+            .status
+            .lock()
+            .unwrap()
+            .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ui.frame(vec![]);
+    let v = ui.app.launch_viewport(&ui.ctx);
+    let layout = v.layout(Layout::Stack, 1, 0, 0.5, false);
+    let (origin, _) = crate::view::grid_bounds(layout.area(0), v.step, ui.app.settings.padding);
+    let at = |row: f32| origin + vec2(2.5 * v.step.x, (row + 0.5) * v.step.y);
+    let content = format!(
+        "\x1b[2J\x1b[HСайт (https://example.org/a?x=1#about)\r\nПодробный отчёт ({file}:2:2)"
+    );
+    ui.app.tabs[0]
+        .pane()
+        .session
+        .parser
+        .lock()
+        .unwrap()
+        .process(content.as_bytes());
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let click = |ui: &mut UiTest, pos, button| {
+        let event = |pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: ctrl,
+        };
+        ui.modified(vec![Event::PointerMoved(pos), event(true)], ctrl);
+        ui.modified(vec![Event::PointerMoved(pos), event(false)], ctrl)
+    };
+    let hover = ui.modified(vec![Event::PointerMoved(at(1.))], ctrl);
+    assert_eq!(
+        hover.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    let plain = ui.frame(vec![Event::PointerMoved(at(1.))]);
+    assert_ne!(
+        plain.platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    ui.click(at(1.));
+    assert!(ui.app.studio.active.is_none());
+    let copy = click(&mut ui, at(1.), PointerButton::Secondary);
+    assert!(copy
+        .platform_output
+        .commands
+        .iter()
+        .any(|e| matches!(e,egui::OutputCommand::CopyText(t) if t==&format!("{file}:2:2"))));
+    assert!(ui.app.studio.active.is_none());
+    let web = click(&mut ui, at(0.), PointerButton::Primary);
+    assert!(web.platform_output.commands.iter().any(|e|matches!(e,egui::OutputCommand::OpenUrl(target) if target.url=="https://example.org/a?x=1#about")));
+    click(&mut ui, at(1.), PointerButton::Primary);
+    assert_eq!(ui.app.studio.active, Some(Action::Files));
+    let frame = ui.frame(vec![]);
+    assert_eq!(ui.app.studio.image_target(&ui.ctx), Some(path.as_path()));
+    assert!(text_at(&frame, "2:2").is_some());
+    assert!(!ui.app.studio.dirty());
+}
+
+#[test]
+fn timeline_roundtrip_previews_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let file = project.join("review.txt");
+    fs::write(&file, "first\nbefore\n").unwrap();
+    let mut ui = UiTest::new();
+    ui.app.settings.history_dir = tmp.path().display().to_string();
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    let session = &mut ui.app.active().unwrap().session;
+    session.profile.name = "Test shell";
+    session.directory = Some(project);
+    ui.app.perform(&ui.ctx, Action::Timeline, None);
+    let click = |ui: &mut UiTest, title: &'static str| {
+        let label = crate::i18n::tr(title);
+        for _ in 0..100 {
+            if let Some(pos) = text_at(&ui.frame(vec![]), label) {
+                ui.click(pos + vec2(4., 4.));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+        panic!("missing {title}");
+    };
+    click(&mut ui, "Checkpoint name");
+    ui.frame(vec![Event::Text("sample".into())]);
+    click(&mut ui, "Create");
+    for _ in 0..100 {
+        if text_at(&ui.frame(vec![]), crate::i18n::tr("Checkpoint name")).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(6));
+    }
+    fs::write(&file, "first\nafter\n").unwrap();
+    click(&mut ui, "sample");
+    click(&mut ui, "Restore in editor");
+    ui.frame(vec![]);
+    assert!(ui.app.studio.dirty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first\nafter\n");
+    ui.frame(vec![Event::Key {
+        key: Key::S,
+        physical_key: Some(Key::S),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL | Modifiers::COMMAND,
+    }]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first\nbefore\n");
+}
+
+#[test]
+fn keyboard_labels_and_problem_navigation_preserve_editor_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("main.rs");
+    fs::write(&path, "first\nsecond\nthird\n").unwrap();
+    let mut ui = UiTest::new();
+    let profile = ui.app.default_profile();
+    ui.app.profiles[profile].args = &["/d", "/c", "exit"];
+    ui.frame(vec![]);
+    ui.app.open(&ui.ctx, profile, None);
+    for _ in 0..100 {
+        if ui.app.tabs[0]
+            .pane()
+            .session
+            .status
+            .lock()
+            .unwrap()
+            .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    ui.frame(vec![]);
+    let session = &mut ui.app.active().unwrap().session;
+    session.directory = Some(tmp.path().to_owned());
+    session
+        .parser
+        .lock()
+        .unwrap()
+        .process(b"\x1b[2J\x1b[Hmain.rs:2:3");
+    let key = |key| Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    ui.app.perform(&ui.ctx, Action::Targets, None);
+    assert!(ui.app.active().unwrap().targets.is_some());
+    ui.frame(vec![key(Key::A), Event::Text("a".into())]);
+    let frame = ui.frame(vec![]);
+    assert_eq!(ui.app.studio.image_target(&ui.ctx), Some(path.as_path()));
+    assert!(text_at(&frame, "2:3").is_some());
+    assert!(!ui.app.studio.dirty());
+    ui.app.active().unwrap().session.problems.batch =
+        crate::diagnostics::parse("main.rs:3:2: error: type", Some(tmp.path()), false);
+    ui.app.perform(&ui.ctx, Action::Problems, None);
+    ui.frame(vec![key(Key::F8)]);
+    let frame = ui.frame(vec![]);
+    assert!(text_at(&frame, "3:2").is_some());
+    assert!(!ui.app.studio.dirty());
 }
 
 #[test]

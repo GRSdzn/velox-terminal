@@ -213,6 +213,19 @@ pub(super) struct History {
 }
 
 impl History {
+    pub fn commit(&mut self, ctx: &Context, cwd: &Path, hash: &str) -> bool {
+        if self.cwd.as_deref() != Some(cwd)
+            || self.snapshot.is_none()
+            || self.pending.is_some()
+            || !(7..=40).contains(&hash.len())
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return false;
+        }
+        self.start(ctx, cwd, Task::Show(Diff::Commit(hash.to_owned())));
+        true
+    }
+
     pub fn refresh(&mut self) {
         self.reload = true;
     }

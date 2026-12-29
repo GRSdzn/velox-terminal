@@ -321,6 +321,7 @@ impl Velox {
             return;
         };
         let mut action = None;
+        let mut open_link = None;
         let viewport =
             geometry::Viewport::new(ui.ctx(), ui.max_rect(), &self.settings, self.focus_mode);
         let style = TerminalStyle {
@@ -378,6 +379,10 @@ impl Velox {
                 );
             }
             match tab.panes[index].draw(ui, index, work, tab.focus == index, t, &style) {
+                Interaction::Open(link) if self.panel.is_none() => {
+                    action = Some(PaneAction::Focus(index));
+                    open_link = Some(link);
+                }
                 Interaction::Focus => action = Some(PaneAction::Focus(index)),
                 Interaction::Paste if self.settings.right_paste && self.panel.is_none() => {
                     action = Some(PaneAction::Paste(index))
@@ -427,6 +432,9 @@ impl Velox {
         }
         if let Some(action) = action {
             self.pane_action(ui.ctx(), self.current, action);
+        }
+        if let Some(link) = open_link {
+            self.open_local_link(ui.ctx(), link);
         }
     }
 

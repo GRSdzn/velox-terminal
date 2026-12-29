@@ -17,6 +17,7 @@ mod interaction_tests;
 mod panels;
 mod tab_menu;
 mod tabs;
+mod targets;
 
 use crate::{
     config::{self, Profile, Settings},
@@ -487,6 +488,7 @@ impl Velox {
         }
         self.poll_workspace(ctx);
         self.poll_commands(ctx);
+        self.poll_timeline();
         self.keyboard(ctx);
         if self.panel != Some(Panel::Find) {
             self.search.reset();

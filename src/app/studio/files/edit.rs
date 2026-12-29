@@ -246,6 +246,28 @@ fn indent(ctx: &Context, id: Id, text: &str) -> Option<CCursorRange> {
 }
 
 impl Browser {
+    pub(in crate::app::studio) fn jump(&mut self, ctx: &Context, line: usize, column: usize) {
+        let doc = &self.docs[self.current];
+        let mut start = 0;
+        for _ in 1..line {
+            let Some(end) = doc.text[start..].find('\n') else {
+                start = doc.text.len();
+                break;
+            };
+            start += end + 1;
+        }
+        let offset = doc.text[start..]
+            .split('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(column.saturating_sub(1))
+            .count();
+        let cursor = CCursor::new(doc.text[..start].chars().count() + offset);
+        select(ctx, editor(ctx, &doc.path), CCursorRange::one(cursor));
+        self.reveal = true;
+    }
+
     fn search_bar(&mut self, ui: &mut Ui) {
         let Some(find) = self.find.as_mut() else {
             return;
@@ -467,7 +489,7 @@ impl Browser {
                 let search = search_id(&ctx);
                 ctx.memory_mut(|m| m.request_focus(search));
             }
-            ui.weak(if doc.crlf {
+            ui.weak(if doc.format.crlf {
                 "UTF-8 · CRLF"
             } else {
                 "UTF-8 · LF"

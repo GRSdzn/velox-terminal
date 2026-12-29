@@ -1184,12 +1184,41 @@ impl Velox {
                 x += 31.;
             }
         }
+        let problems = s.problems.batch.items.len();
+        if problems > 0 && x + 48. < r.right() - 220. {
+            let rect = box_at(x, y - 11., 46., 22.);
+            let hit = ui
+                .interact(rect, ui.id().with("problems"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let ink = t.readable(if s.problems.batch.items.iter().all(|i| i.warning) {
+                C::GOLD
+            } else {
+                C::LIGHT_RED
+            });
+            p.rect_filled(rect, 6., ink.gamma_multiply(0.10 + t.hover(&hit) * 0.1));
+            label(
+                p,
+                rect.center(),
+                Align2::CENTER_CENTER,
+                format!("! {problems}"),
+                12.,
+                ink,
+            );
+            if hit
+                .on_hover_text(self.settings.keys.tip(Action::Problems))
+                .clicked()
+            {
+                quick = Some(Action::Problems);
+            }
+            x += 52.;
+        }
+        let content_left = x.max(sep + 72.);
         let (position, count) = self.session_position();
-        let show_position = count > 1 && r.width() > 620.;
+        let show_position = count > 1 && r.width() > 620. + (content_left - sep - 72.);
         if show_position {
             label(
                 p,
-                pos2(sep + 72., y),
+                pos2(content_left, y),
                 Align2::LEFT_CENTER,
                 localized_format!(
                     "Tab {} of {}",
@@ -1268,7 +1297,7 @@ impl Velox {
         }
         let project = &tab.pane().project.data;
         if self.settings.hints && (project.branch.is_some() || project.kind.is_some()) {
-            let left = sep + if show_position { 185. } else { 72. };
+            let left = content_left + if show_position { 113. } else { 0. };
             if project_end - left > 47. {
                 let mut info = project.kind.unwrap_or_default().to_owned();
                 if let Some(branch) = &project.branch {

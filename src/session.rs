@@ -28,6 +28,7 @@ pub struct Session {
     unread: Arc<AtomicBool>,
     completed: Arc<AtomicBool>,
     pub last: Option<crate::activity::Completion>,
+    pub problems: crate::diagnostics::Report,
     pub parser: Arc<Mutex<Parser>>,
     pub status: Arc<Mutex<Option<String>>>,
     tx: Sender<Request>,
@@ -99,17 +100,31 @@ impl Session {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let first_unread = {
+                        let (first_unread, completion) = {
                             let mut parser = output.lock().unwrap();
                             parser.process(&buf[..n]);
                             generation.fetch_add(1, Ordering::Release);
                             let (screen, activity) = parser.screen_and_callbacks_mut();
                             let finished = activity.observe(screen, name);
-                            if finished {
-                                done.store(true, Ordering::Release);
-                            }
-                            !dirty.swap(true, Ordering::Relaxed) || finished
+                            let completion = activity.last.filter(|_| finished).map(|result| {
+                                (
+                                    result,
+                                    activity.cwd.clone(),
+                                    activity.diagnostic_tail(screen),
+                                )
+                            });
+                            (!dirty.swap(true, Ordering::Relaxed) || finished, completion)
                         };
+                        // Parse once on the existing reader, outside the terminal
+                        // lock. A resize cannot invalidate the captured output.
+                        if let Some((result, cwd, tail)) = completion {
+                            let batch = tail.map_or_else(Default::default, |(text, partial)| {
+                                crate::diagnostics::parse(&text, cwd.as_deref(), partial)
+                            });
+                            let mut parser = output.lock().unwrap();
+                            parser.callbacks_mut().ready = Some((result, batch));
+                            done.store(true, Ordering::Release);
+                        }
                         // A hidden tab needs one activity indicator, not a frame per read.
                         if first_unread {
                             let id = *target.lock().unwrap();
@@ -179,6 +194,7 @@ impl Session {
             unread,
             completed,
             last: None,
+            problems: Default::default(),
             parser,
             status,
             tx,
@@ -191,9 +207,14 @@ impl Session {
         if !self.completed.load(Ordering::Acquire) {
             return None;
         }
-        let parser = self.parser.lock().unwrap();
+        let mut parser = self.parser.lock().unwrap();
         self.completed.store(false, Ordering::Relaxed);
-        self.last = parser.callbacks().last;
+        let (result, batch) = parser.callbacks_mut().ready.take()?;
+        drop(parser);
+        let repeated = result.command_id.is_some()
+            && self.last.and_then(|c| c.command_id) == result.command_id;
+        self.problems.replace(batch, repeated);
+        self.last = Some(result);
         self.last
     }
 
@@ -234,6 +255,7 @@ impl Session {
         let (screen, activity) = p.screen_and_callbacks_mut();
         screen.set_scrollback(0);
         activity.submit(screen, self.profile.name, &data);
+        activity.fallback_directory(self.directory.as_deref());
         drop(p);
         let _ = self.tx.send(Request::Write(data));
     }
@@ -269,6 +291,16 @@ fn handles_streaming_utf8_color_and_history() {
     assert_eq!(
         p.screen().cell(0, 0).unwrap().fgcolor(),
         vt100::Color::Idx(1)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn conpty_compiler_message() {
+    check_shell(
+        "CMD",
+        "echo src/main.rs:12:3: error: expected %COMSPEC%\r",
+        "src/main.rs:12:3: error:",
     );
 }
 
@@ -352,6 +384,12 @@ fn check_shell(name: &str, command: &str, expected: &str) {
         thread::sleep(Duration::from_millis(20));
     }
     let output = term.last_output().unwrap();
+    if expected.contains("error:") {
+        let issues = &term.problems.batch.items;
+        assert_eq!(issues.len(), 1, "{output:?}");
+        assert_eq!((issues[0].line, issues[0].column), (12, 3));
+        assert!(issues[0].path.ends_with(r"src\main.rs"));
+    }
     assert!(
         output.contains(expected) && !output.contains(command.trim()),
         "{name}: {output:?}"

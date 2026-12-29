@@ -246,6 +246,7 @@ fn custom_interface_background_keeps_text_legible() {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Clock,
     Back,
     More,
     Palette,
@@ -290,6 +291,11 @@ pub fn icon(p: &Painter, icon: Icon, at: Pos2, color: C) {
         );
     };
     match icon {
+        Clock => {
+            p.circle_stroke(at, 7., stroke);
+            line(0., -4., 0., 0.);
+            line(0., 0., 3., 2.);
+        }
         Back => {
             line(2.5, -5., -2.5, 0.);
             line(-2.5, 0., 2.5, 5.);

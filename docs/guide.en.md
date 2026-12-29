@@ -31,6 +31,16 @@ Starting with 0.5.0 Velox Terminal includes the file browser and editor. Check *
 
 Drag the left edge to resize. Use the same shortcut again to hide the panel. Standard PowerShell and CMD prompts track local Windows folders. Other shells use the last known Windows directory. Open trusted repositories because Git may run configured filters and hooks.
 
+## Build problems, checkpoints and keyboard links
+
+- **Ctrl+Alt+B** or the status count opens diagnostics from the last recognized command in the active pane. Click a message or press **F8** or **Shift+F8** to edit the file. Save, press **Esc** and rerun the command in the shell. Complete consecutive runs of the same recognized command in the same folder are compared by location and message. Velox recognizes common Rust, GCC/Clang, TypeScript and MSVC formats, up to 200 locations in the last 1500 terminal rows. Diagnostics stay in memory.
+- **Ctrl+Shift+O** marks visible URLs, local paths and hashes. Type the letters to open, hold **Ctrl** to copy or **Shift** to insert without Enter. **Esc** cancels. Hashes are copied unless the current Git repository is already loaded.
+- **Ctrl+Alt+L** opens local history for the current folder. Save your files first, name a checkpoint and click **Create**. Click its name to compare it with disk. Select a changed or deleted file, preview the first difference and use **Restore in editor**. Only **Ctrl+S** writes to disk. The parent folder must exist. New files are left untouched.
+
+Manual checkpoints include up to 3000 saved UTF-8 files of up to 512 KiB each and 24 MiB total. Hidden entries, links, common build folders and some sensitive files such as `.env` are skipped. Files are compressed **without encryption**. Git ignore rules do not apply. Avoid folders with private data.
+
+**History → Storage** shows usage across projects. The default is `%LOCALAPPDATA%\Velox-History-v1`, 256 MiB and up to 500 checkpoints. Choose an existing local parent folder and a limit of 16–4096 MiB. Switching folders leaves previous checkpoints in place. Switch back to access or delete them. At capacity Velox stops creating checkpoints. Confirm deletion of a single checkpoint with **×** or use **Clear all projects** in the current storage folder.
+
 ## Keyboard shortcuts
 
 | What you want to do | Default shortcut |
@@ -88,7 +98,7 @@ Right-click a tab for pinning and layout actions. A pin keeps the tab at the fro
 
 The drop-down shortcut works inside Velox by default. In **Settings → Window**, enable the global shortcut to bring the running terminal above other apps. Press it again while Velox is active to restore the previous window placement.
 
-Double-click a pane header to zoom it or a divider to balance a split. Drop files or folders in a pane to insert quoted paths. **Ctrl+click** opens an HTTP or HTTPS link and **Ctrl+right-click** copies it. In mouse-aware console applications, hold **Shift** to select text. In search, use **Enter** for older matches and **Shift+Enter** for newer ones.
+Double-click a pane header to zoom it or a divider to balance a split. Drop files or folders in a pane to insert quoted paths. Hold **Ctrl** to underline a visible path, web address or label followed by a target in parentheses. **Ctrl+click** opens text files in Velox, folders in Explorer and websites in the default browser. Use `D:/project/main.rs:42:7` or `file:///D:/project/README.md#L42` to jump to a location. Quote paths containing spaces or put them in parentheses. **Ctrl+right-click** copies the target. **Ctrl+Shift+click** shows the file in Explorer. In mouse-aware console applications, hold **Shift** to select text. In search, use **Enter** for older matches and **Shift+Enter** for newer ones.
 
 ## Follow a command
 

@@ -1,5 +1,6 @@
 mod attachments;
 mod grid;
+mod links;
 mod mouse;
 mod selection;
 use crate::palette::{self, COUNT};
@@ -7,7 +8,10 @@ use crate::session::{Session, HISTORY};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32 as C, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2,
 };
-use selection::{Link, Selection};
+use links::Link;
+pub use links::LocalLink;
+pub(crate) use links::{Target, Targets};
+use selection::Selection;
 use vt100::{Color, Screen};
 
 #[derive(Clone, Copy)]
@@ -150,12 +154,14 @@ impl ScrollMotion {
 }
 
 pub enum Interaction {
+    Open(LocalLink),
     Focus,
     Paste,
     None,
 }
 
 pub struct Pane {
+    pub targets: Option<Targets>,
     pub last_visit: u64,
     grid: grid::Grid,
     last_input: std::time::Instant,
@@ -182,6 +188,7 @@ impl Pane {
 
     pub fn new(session: Session) -> Self {
         Self {
+            targets: None,
             last_visit: 0,
             grid: Default::default(),
             last_input: std::time::Instant::now(),
@@ -454,10 +461,11 @@ impl Pane {
                 );
             }
         }
+        let mut open = None;
         if let Some(bounds) = picture {
             attachments::highlight(&response, &painter, bounds, accent, ui.ctx());
         } else if let Some(link) = link {
-            link.show(&painter, &response, origin, step, cols, accent);
+            open = link.show(&painter, &response, origin, step, cols, accent);
         }
         self.hint = None;
         if show_cursor {
@@ -614,7 +622,20 @@ impl Pane {
                 theme.muted,
             );
         }
-        if paste {
+        if let Some(targets) = &self.targets {
+            if !active
+                || !targets.valid(&self.session)
+                || response.clicked()
+                || response.drag_started()
+            {
+                self.targets = None;
+            } else {
+                targets.paint(&painter, origin, step, theme);
+            }
+        }
+        if let Some(local) = open {
+            Interaction::Open(local)
+        } else if paste {
             Interaction::Paste
         } else if response.clicked() || response.drag_started() {
             Interaction::Focus

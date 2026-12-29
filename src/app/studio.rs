@@ -2,6 +2,8 @@
 mod files;
 mod git;
 mod graph;
+mod problems;
+mod timeline;
 
 use super::*;
 use crate::{
@@ -24,6 +26,8 @@ pub(super) struct Studio {
     pub width: f32,
     files: files::Browser,
     git: git::History,
+    pub problems: bool,
+    timeline: timeline::Timeline,
 }
 
 impl Studio {
@@ -39,6 +43,11 @@ impl Studio {
     }
 
     pub fn toggle(&mut self, action: Action, settings: &Settings) {
+        if action == Action::Problems {
+            self.problems = !self.problems || self.active != Some(Action::Files);
+            self.active = Some(Action::Files);
+            return;
+        }
         if settings.action_enabled(action) {
             self.active = (self.active != Some(action)).then_some(action);
             if self.active == Some(Action::Git) {
@@ -67,7 +76,8 @@ impl Studio {
         let Some(id) = ctx.memory(|m| m.focused()) else {
             return false;
         };
-        if !(active == Action::Files && self.files.owns(ctx, id)
+        if !(active == Action::Timeline && self.timeline.owns(ctx, id)
+            || active == Action::Files && self.files.owns(ctx, id)
             || active == Action::Git && id == branch_id(ctx))
         {
             return false;
@@ -91,7 +101,12 @@ impl Studio {
         });
         if let Some(action) = chord
             .and_then(|key| settings.keys.lookup(key))
-            .filter(|&a| matches!(a, Action::Files | Action::Git) && settings.action_enabled(a))
+            .filter(|&a| {
+                matches!(
+                    a,
+                    Action::Files | Action::Git | Action::Timeline | Action::Problems
+                ) && settings.action_enabled(a)
+            })
         {
             ctx.memory_mut(|m| m.surrender_focus(id));
             self.toggle(action, settings);
@@ -115,6 +130,59 @@ fn branch_id(ctx: &Context) -> Id {
 }
 
 impl Velox {
+    pub(super) fn open_commit(&mut self, ctx: &Context, hash: &str) -> bool {
+        let Some(dir) = self
+            .tabs
+            .get(self.current)
+            .and_then(|tab| tab.pane().session.directory.as_deref())
+        else {
+            return false;
+        };
+        if self.studio.git.commit(ctx, dir, hash) {
+            self.focus_mode = false;
+            self.studio.active = Some(Action::Git);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn open_local_link(&mut self, ctx: &Context, link: crate::view::LocalLink) {
+        let path = link.path;
+        if !local(&path) {
+            self.error = Some(format!(
+                "{} · {}",
+                tr("Local file unavailable"),
+                path.display()
+            ));
+            return;
+        }
+        // Never execute a file from terminal output. Explorer can select any
+        // file, including binaries, without invoking its default action.
+        if link.reveal || path.is_dir() {
+            let explorer = env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("explorer.exe");
+            let mut command = std::process::Command::new(explorer);
+            if !path.is_dir() {
+                command.arg("/select,");
+            }
+            self.error = command.arg(path).spawn().err().map(|e| e.to_string());
+            return;
+        }
+        match self.studio.files.open(ctx, path) {
+            Ok(()) => {
+                self.error = None;
+                self.focus_mode = false;
+                self.studio.active = Some(Action::Files);
+                if let Some((line, column)) = link.position {
+                    self.studio.files.jump(ctx, line, column);
+                }
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
     pub(super) fn protect_editor(&mut self, ctx: &Context) -> bool {
         if !self.studio.dirty() {
             return false;
@@ -135,7 +203,8 @@ impl Velox {
         let dir = self
             .tabs
             .get(self.current)
-            .and_then(|tab| tab.pane().session.directory.as_deref());
+            .and_then(|tab| tab.pane().session.directory.clone());
+        let dir = dir.as_deref();
         let max = (ctx.available_rect().width() - 150.).max(260.);
         let expanded = active == Action::Files && self.studio.files.expanded();
         let side = egui::SidePanel::right(Id::new(("studio", ctx.viewport_id(), expanded)));
@@ -154,8 +223,10 @@ impl Velox {
             ui.spacing_mut().interact_size.y = 25.;
             let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
             let mut x = bar.left();
+            let compact = bar.width() < 370.;
             for (action, glyph, name) in [
                 (Action::Files, Icon::Folder, tr("Files")),
+                (Action::Timeline, Icon::Clock, tr("History")),
                 (Action::Git, Icon::Branch, "Git"),
             ] {
                 if !self.settings.action_enabled(action) {
@@ -164,7 +235,13 @@ impl Velox {
                 let rect = crate::ui::box_at(
                     x,
                     bar.top(),
-                    if action == Action::Git { 65. } else { 98. },
+                    if compact {
+                        32.
+                    } else if action == Action::Git {
+                        65.
+                    } else {
+                        98.
+                    },
                     30.,
                 );
                 let hit = ui
@@ -182,7 +259,9 @@ impl Velox {
                     },
                 );
                 icon(ui.painter(), glyph, rect.left_center() + vec2(16., 0.), ink);
-                short_label(ui, rect.with_min_x(x + 31.), name, 13.5, ink);
+                if !compact {
+                    short_label(ui, rect.with_min_x(x + 31.), name, 13.5, ink);
+                }
                 if action == Action::Files && self.studio.dirty() {
                     ui.painter().circle_filled(
                         rect.right_center() - vec2(7., 0.),
@@ -231,6 +310,8 @@ impl Velox {
                 if tool(ui, ui.id().with(glyph), rect, glyph, tr(name), false, t).clicked() {
                     if glyph == Icon::Close {
                         self.studio.active = None;
+                    } else if active == Action::Timeline {
+                        self.studio.timeline.refresh();
                     } else if active == Action::Files {
                         self.studio.files.refresh();
                     } else {
@@ -240,7 +321,12 @@ impl Velox {
             }
             ui.separator();
             if active == Action::Files {
+                if self.studio.problems {
+                    self.show_problems(ui, t);
+                }
                 self.studio.files.show(ui, dir, t);
+            } else if active == Action::Timeline {
+                self.show_timeline(ui, dir, t);
             } else {
                 self.studio.git.show(ui, dir, t, &mut self.studio.files);
                 if self.studio.git.opened_file {

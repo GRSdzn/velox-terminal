@@ -2,18 +2,24 @@ use super::*;
 use anyhow::{ensure, Result};
 use std::io::{Read, Write};
 
-const MAX_BYTES: usize = 512 * 1024;
+pub(super) const MAX_BYTES: usize = 512 * 1024;
 const MAX_ENTRIES: usize = 5000;
 
 struct Document {
+    saved_format: Option<Format>,
     path: PathBuf,
     text: String,
     saved: String,
+    format: Format,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Format {
     crlf: bool,
     bom: bool,
 }
 
-fn read(path: &Path) -> Result<String> {
+pub(super) fn read(path: &Path) -> Result<String> {
     ensure!(local(path) && path.is_file(), tr("Local file unavailable"));
     let mut bytes = Vec::new();
     fs::File::open(path)?
@@ -27,6 +33,10 @@ fn read(path: &Path) -> Result<String> {
 impl Document {
     fn open(path: PathBuf) -> Result<Self> {
         let raw = read(&path)?;
+        Self::decode(path, raw)
+    }
+
+    fn decode(path: PathBuf, raw: String) -> Result<Self> {
         let bom = raw.starts_with('\u{feff}');
         let crlf = raw.contains("\r\n");
         let text = raw
@@ -39,14 +49,16 @@ impl Document {
             tr("Mixed line endings")
         );
         Ok(Self {
+            saved_format: Some(Format { crlf, bom }),
             path,
             saved: text.clone(),
             text,
-            crlf,
-            bom,
+            format: Format { crlf, bom },
         })
     }
+}
 
+impl Format {
     fn encode(&self, text: &str) -> String {
         let mut output = String::new();
         if self.bom {
@@ -59,25 +71,39 @@ impl Document {
         }
         output
     }
+}
 
+impl Document {
     fn save(&mut self) -> Result<()> {
-        if self.saved == self.text {
+        if !self.dirty() {
             return Ok(());
         }
         let text = self.text.replace("\r\n", "\n");
         ensure!(!text.contains(['\r', '\0']), tr("Open a UTF-8 text file"));
-        let output = self.encode(&text);
+        let output = self.format.encode(&text);
         ensure!(output.len() <= MAX_BYTES, tr("File exceeds 512 KiB"));
         let dir = self.path.parent().unwrap();
-        ensure!(local(&self.path), tr("Local file unavailable"));
+        ensure!(
+            local(if self.saved_format.is_none() {
+                dir
+            } else {
+                &self.path
+            }),
+            tr("Local file unavailable")
+        );
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(output.as_bytes())?;
         tmp.as_file().sync_all()?;
-        ensure!(
-            read(&self.path)? == self.encode(&self.saved),
-            tr("File changed on disk. Copy your edits before reloading.")
-        );
-        tmp.persist(&self.path)?;
+        if let Some(format) = self.saved_format {
+            ensure!(
+                read(&self.path)? == format.encode(&self.saved),
+                tr("File changed on disk. Copy your edits before reloading.")
+            );
+            tmp.persist(&self.path)?;
+        } else {
+            tmp.persist_noclobber(&self.path)?;
+        }
+        self.saved_format = Some(self.format);
         self.text = text;
         self.saved.clone_from(&self.text);
         Ok(())
@@ -116,11 +142,59 @@ fn search_id(ctx: &Context) -> Id {
 
 impl Document {
     fn dirty(&self) -> bool {
-        self.saved != self.text
+        self.saved_format != Some(self.format) || self.saved != self.text
     }
 }
 
 impl Browser {
+    // Load a revision as an unsaved edit. The reviewed disk version stays
+    // the baseline for the same stale-write check as ordinary Ctrl+S.
+    pub(super) fn restore(
+        &mut self,
+        ctx: &Context,
+        path: PathBuf,
+        before: Option<&str>,
+        snapshot: &str,
+    ) -> Result<()> {
+        let mut doc = Document::decode(path.clone(), snapshot.into())?;
+        if let Some(raw) = before {
+            ensure!(
+                read(&path)? == raw,
+                tr("File changed on disk. Copy your edits before reloading.")
+            );
+            let current = Document::decode(path.clone(), raw.into())?;
+            doc.saved = current.text;
+            doc.saved_format = current.saved_format;
+        } else {
+            ensure!(
+                path.parent().is_some_and(local) && !path.try_exists()?,
+                tr("Local file unavailable")
+            );
+            doc.saved_format = None;
+        }
+        let index = if let Some(i) = self.docs.iter().position(|d| {
+            d.path == path || d.path.as_os_str().eq_ignore_ascii_case(path.as_os_str())
+        }) {
+            ensure!(
+                !self.docs[i].dirty(),
+                tr("Save or discard your edits first")
+            );
+            self.docs[i] = doc;
+            i
+        } else {
+            ensure!(
+                self.docs.len() < 24,
+                tr("Close a file before opening another")
+            );
+            self.docs.push(doc);
+            self.docs.len() - 1
+        };
+        TextEdit::store_state(ctx, editor(ctx, &path), Default::default());
+        self.select(index);
+        ctx.request_repaint();
+        Ok(())
+    }
+
     pub fn dirty(&self) -> bool {
         self.docs.iter().any(Document::dirty)
     }
@@ -434,6 +508,48 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restore_keeps_checkpoint_encoding() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file.txt");
+        fs::write(&path, "same\n")?;
+        let mut files = Browser::default();
+        let old = "\u{feff}same\r\n";
+        files.restore(&Context::default(), path.clone(), Some("same\n"), old)?;
+        assert!(files.dirty());
+        files.docs[0].save()?;
+        assert_eq!(read(&path)?, old);
+        assert!(!files.dirty());
+        Ok(())
+    }
+
+    #[test]
+    fn review_never_clobbers_edits_or_recreated_files() -> Result<()> {
+        let ctx = Context::default();
+        let mut files = Browser::default();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("restore.txt");
+        fs::write(&path, "new")?;
+        files.restore(&ctx, path.clone(), Some("new"), "old")?;
+        assert!(files.dirty());
+        assert_eq!(read(&path)?, "new");
+        assert!(files
+            .restore(&ctx, path.clone(), Some("new"), "older")
+            .is_err());
+        fs::write(&path, "external")?;
+        assert!(files.docs[0].save().is_err());
+        assert_eq!(read(&path)?, "external");
+        let missing = dir.path().join("missing.txt");
+        files.restore(&ctx, missing.clone(), None, "deleted")?;
+        assert!(!missing.exists());
+        fs::write(&missing, "recreated")?;
+        assert!(files.docs[1].save().is_err());
+        assert_eq!(read(&missing)?, "recreated");
+        fs::remove_file(&missing)?;
+        files.docs[1].save()?;
+        assert_eq!(read(&missing)?, "deleted");
+        Ok(())
+    }
     #[test]
     fn saves_utf8_without_changing_bom_or_line_endings_and_rejects_stale_buffers() {
         let dir = tempfile::tempdir().unwrap();

@@ -4,11 +4,14 @@ use vt100::Screen;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Completion {
+    pub command_id: Option<u64>,
     pub elapsed: Duration,
     pub code: Option<i32>,
 }
 
 struct Running {
+    command_id: Option<u64>,
+    cwd: Option<std::path::PathBuf>,
     start: Instant,
     first: usize,
     marked: bool,
@@ -20,6 +23,8 @@ pub struct Activity {
     codex: bool,
     running: Option<Running>,
     output: Option<std::ops::Range<usize>>,
+    pub cwd: Option<std::path::PathBuf>,
+    pub ready: Option<(Completion, crate::diagnostics::Batch)>,
     pub last: Option<Completion>,
     changed: bool,
 }
@@ -35,7 +40,17 @@ impl Activity {
         }
         if let Some(prompt) = crate::hints::prompt(screen, profile) {
             if !prompt.prefix.is_empty() || data.len() > 1 {
+                // Compare consecutive runs without retaining command text.
+                use std::hash::{BuildHasher, RandomState};
+                static KEYS: std::sync::LazyLock<RandomState> =
+                    std::sync::LazyLock::new(RandomState::new);
+                let command_id = prompt
+                    .cwd
+                    .as_ref()
+                    .map(|dir| KEYS.hash_one((dir, &prompt.prefix, data)));
                 self.running = Some(Running {
+                    command_id,
+                    cwd: prompt.cwd,
                     start: Instant::now(),
                     first: self.row(screen) + 1,
                     marked: false,
@@ -46,12 +61,13 @@ impl Activity {
 
     fn finish(&mut self, end: usize, code: Option<i32>) {
         if let Some(run) = self.running.take() {
+            self.cwd = run.cwd;
             self.last = Some(Completion {
+                command_id: run.command_id,
                 elapsed: run.start.elapsed(),
                 code,
             });
-            self.output =
-                (end > run.first && run.first >= self.discarded).then_some(run.first..end);
+            self.output = (end > run.first).then_some(run.first..end);
             self.changed = true;
         }
     }
@@ -85,8 +101,29 @@ impl Activity {
         self.running = None;
     }
 
+    pub fn fallback_directory(&mut self, dir: Option<&std::path::Path>) {
+        if let Some(run) = &mut self.running {
+            if run.cwd.is_none() {
+                run.cwd = dir.map(std::path::Path::to_owned);
+            }
+        }
+    }
+
     pub fn copy(&self, screen: &mut Screen) -> Option<String> {
-        let range = self.output.as_ref()?;
+        self.extract(screen, self.output.clone()?)
+    }
+
+    pub fn diagnostic_tail(&self, screen: &mut Screen) -> Option<(String, bool)> {
+        let mut range = self.output.clone()?;
+        let first = range.start;
+        range.start = first
+            .max(self.discarded)
+            .max(range.end.saturating_sub(1500));
+        let partial = first != range.start;
+        self.extract(screen, range).map(|s| (s, partial))
+    }
+
+    fn extract(&self, screen: &mut Screen, range: std::ops::Range<usize>) -> Option<String> {
         let bottom = self.discarded + screen.scrollback_len();
         let (height, width) = screen.size();
         if screen.alternate_screen()
@@ -144,7 +181,10 @@ impl vt100::Callbacks for Activity {
         match params.get(1).copied() {
             Some(b"C") => {
                 let row = self.row(screen);
+                let previous = self.running.take().filter(|run| !run.marked);
                 self.running = Some(Running {
+                    command_id: previous.as_ref().and_then(|r| r.command_id),
+                    cwd: previous.and_then(|r| r.cwd),
                     start: Instant::now(),
                     first: row,
                     marked: true,
@@ -198,6 +238,22 @@ mod tests {
         assert_eq!(s.scrollback(), 2);
         a.reset_rows();
         assert!(a.copy(s).is_none());
+    }
+
+    #[test]
+    fn diagnostic_tail_survives_eviction_without_moving_scroll() {
+        let mut p = new_parser(6, 46, 1600);
+        p.process(b"\x1b]133;C\x07");
+        p.process("unrelated line\r\n".repeat(2200).as_bytes());
+        p.process(b"file.c:10:2: error: type\r\n\x1b]133;D;1\x07");
+        let (s, a) = p.screen_and_callbacks_mut();
+        s.set_scrollback(19);
+        assert!(a.copy(s).is_none());
+        let (text, partial) = a.diagnostic_tail(s).unwrap();
+        assert!(partial);
+        assert_eq!(text.lines().count(), 1500);
+        assert!(text.ends_with("file.c:10:2: error: type"));
+        assert_eq!(s.scrollback(), 19);
     }
 
     #[test]

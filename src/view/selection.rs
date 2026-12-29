@@ -1,7 +1,4 @@
 use super::*;
-use regex::Regex;
-use std::sync::LazyLock;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Selection(pub Cell, pub Cell);
@@ -107,88 +104,6 @@ impl Selection {
     }
 }
 
-static URL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\bhttps?://[^\s\x00-\x1f<>"'\\]+"#).unwrap());
-
-pub(super) struct Link {
-    text: String,
-    span: Selection,
-}
-
-impl Link {
-    pub(super) fn at(screen: &Screen, point: Cell) -> Option<Self> {
-        let line = Selection::line(screen, point.0);
-        let text = line.text(screen);
-        let cols = usize::from(screen.size().1.get());
-        let cell = |i: usize| (line.0 .0 + (i / cols) as u16, (i % cols) as u16);
-        let mut offset = 0;
-        let mut column = 0;
-        for m in URL.find_iter(&text) {
-            let mut url = m.as_str().trim_end_matches(['.', ',', ';', ':', '!', '?']);
-            for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
-                if url.ends_with(close) && url.matches(close).count() > url.matches(open).count() {
-                    url = &url[..url.len() - 1];
-                }
-            }
-            column += text[offset..m.start()].width();
-            let start = cell(column);
-            let end = cell(column + url.width() - 1);
-            let span = Selection(start, end);
-            if span.contains(point)
-                && url
-                    .split_once("://")
-                    .is_some_and(|(_, s)| !s.is_empty() && !s.starts_with('/'))
-            {
-                return Some(Self {
-                    text: url.to_owned(),
-                    span,
-                });
-            }
-            offset = m.end();
-            column += m.as_str().width();
-        }
-        None
-    }
-
-    pub(super) fn show(
-        self,
-        painter: &egui::Painter,
-        response: &egui::Response,
-        origin: Pos2,
-        step: Vec2,
-        cols: u16,
-        ink: C,
-    ) {
-        let ((start, left), (end, right)) = self.span.sorted();
-        for row in start..=end {
-            let x0 = origin.x
-                + if row == start {
-                    left as f32 * step.x
-                } else {
-                    0.
-                };
-            let x1 = origin.x
-                + if row == end {
-                    (right + 1) as f32 * step.x
-                } else {
-                    cols as f32 * step.x
-                };
-            painter.hline(
-                x0..=x1,
-                origin.y + (row + 1) as f32 * step.y - 2.,
-                Stroke::new(1_f32, ink),
-            );
-        }
-        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        response.clone().on_hover_text(&self.text);
-        if response.clicked() {
-            response.ctx.open_url(egui::OpenUrl::new_tab(self.text));
-        } else if response.secondary_clicked() {
-            response.ctx.copy_text(self.text);
-        }
-    }
-}
-
 #[test]
 fn wrapped_link_and_selection_keep_unicode_and_discard_punctuation() {
     let mut p = crate::session::new_parser(5, 16, 10);
@@ -198,7 +113,12 @@ fn wrapped_link_and_selection_keep_unicode_and_discard_punctuation() {
         Link::at(screen, (1, 1)).unwrap().text,
         "https://example.org/путь"
     );
-    assert!(Link::at(screen, (0, 1)).is_none());
+    // Both cells of the wide caption are clickable, the gap is not.
+    assert_eq!(
+        Link::at(screen, (0, 1)).unwrap().text,
+        "https://example.org/путь"
+    );
+    assert!(Link::at(screen, (0, 2)).is_none());
     assert!(Link::at(screen, (2, 4)).is_none());
     assert_eq!(
         Selection::line(screen, 1).text(screen),

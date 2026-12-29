@@ -90,6 +90,8 @@ pub fn profiles() -> Vec<Profile> {
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
+    pub history_dir: String,
+    pub history_mib: u32,
     pub git_panel: bool,
     pub confirm_exit: bool,
     pub restore_session: bool,
@@ -169,7 +171,16 @@ impl Settings {
             .serialize()
             .lines()
             .filter_map(|line| line.split_once('='))
-            .filter(|(k, _)| !matches!(*k, "custom_font" | "restore_session" | "global_dropdown"))
+            .filter(|(k, _)| {
+                !matches!(
+                    *k,
+                    "custom_font"
+                        | "restore_session"
+                        | "global_dropdown"
+                        | "history_dir"
+                        | "history_mib"
+                )
+            })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
         PreferencesFile {
@@ -252,6 +263,8 @@ impl Settings {
             return None;
         }
         prefs.restore_session = self.restore_session;
+        prefs.history_dir.clone_from(&self.history_dir);
+        prefs.history_mib = self.history_mib;
         prefs.git_panel = self.git_panel;
         prefs.global_dropdown = self.global_dropdown;
         prefs.custom_font.clone_from(&self.custom_font);
@@ -285,6 +298,8 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut prefs = Self {
+            history_dir: String::new(),
+            history_mib: 256,
             git_panel: false,
             confirm_exit: true,
             restore_session: false,
@@ -334,6 +349,10 @@ impl Settings {
         for line in text.lines() {
             if let Some((key, value)) = line.split_once('=') {
                 match key {
+                    "history_dir" => prefs.history_dir = value.into(),
+                    "history_mib" => {
+                        prefs.history_mib = value.parse::<u32>().unwrap_or(256).clamp(16, 4096)
+                    }
                     "confirm_exit" => prefs.confirm_exit = value != "false",
                     "restore_session" => prefs.restore_session = value == "true",
                     "blur" => prefs.blur = value == "true",
@@ -494,6 +513,10 @@ impl Settings {
         result += &format!("confirm_exit={}\n", self.confirm_exit);
         result += &format!("right_paste={}\n", self.right_paste);
         result += &format!("restore_session={}\n", self.restore_session);
+        result += &format!(
+            "history_dir={}\nhistory_mib={}\n",
+            self.history_dir, self.history_mib
+        );
         result += &format!("global_dropdown={}\n", self.global_dropdown);
         for (i, ui) in self.interface.iter().enumerate() {
             if let Some(background) = ui.background {
@@ -542,6 +565,19 @@ impl Settings {
         let percent = self.transparency_for(focused);
         base.gamma_multiply((100 - percent) as f32 / 100.)
     }
+}
+
+#[test]
+fn history_storage_stays_local() {
+    let settings = Settings::parse("history_dir=D:\\Мой код\\storage\nhistory_mib=96");
+    let saved = Settings::parse(&settings.serialize());
+    assert_eq!(saved.history_dir, r"D:\Мой код\storage");
+    assert_eq!(saved.history_mib, 96);
+    let data = serde_json::to_string(&saved.portable()).unwrap();
+    assert!(!data.contains("storage") && !data.contains("history_mib"));
+    let imported = saved.parse_backup(&data).unwrap();
+    assert_eq!(imported.history_dir, saved.history_dir);
+    assert_eq!(imported.history_mib, 96);
 }
 
 #[test]

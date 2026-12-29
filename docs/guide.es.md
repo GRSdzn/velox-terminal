@@ -27,6 +27,16 @@ Desde la versión 0.5.0 Velox Terminal incluye el explorador y el editor de arch
 
 Arrastra el borde izquierdo para ajustar el ancho. Repite el atajo para ocultar el panel. PowerShell y CMD con el indicador estándar siguen la carpeta local. Otros intérpretes usan la última carpeta conocida de Windows. Abre repositorios de confianza porque Git puede ejecutar filtros y hooks configurados.
 
+## Problemas de compilación, historial local y enlaces de teclado
+
+- **Ctrl+Alt+B** o el contador inferior abre los diagnósticos del último comando reconocido del panel activo. Haz clic en un mensaje o pulsa **F8** o **Shift+F8** para editar el archivo. Guarda, pulsa **Esc** y repite el comando en la consola. Velox compara los resultados completos consecutivos del mismo comando en la misma carpeta por ubicación y mensaje. Admite formatos comunes de Rust, GCC/Clang, TypeScript y MSVC, hasta 200 ubicaciones en las últimas 1500 filas. Los diagnósticos permanecen en memoria.
+- **Ctrl+Shift+O** marca las URL, rutas locales y hashes visibles. Escribe las letras para abrir, mantén **Ctrl** para copiar o **Shift** para insertar sin Enter. **Esc** cancela. Los hashes se copian si el repositorio Git actual aún no está cargado.
+- **Ctrl+Alt+L** abre el historial de la carpeta actual. Guarda los archivos, escribe un nombre y pulsa **Crear**. Pulsa el nombre para comparar con el disco. Selecciona un archivo modificado o eliminado, revisa la primera diferencia y pulsa **Restaurar en el editor**. Solo **Ctrl+S** escribe en disco. La carpeta principal debe existir. Los archivos nuevos permanecen intactos.
+
+Cada punto manual incluye hasta 3000 archivos de texto UTF-8 guardados de hasta 512 KiB cada uno y 24 MiB en total. Se omiten entradas ocultas, enlaces, carpetas de compilación comunes y algunos archivos sensibles como `.env`. Los datos se comprimen **sin cifrado**. No se aplican reglas de Git. Evita carpetas con datos privados.
+
+**Historial → Almacenamiento** muestra el uso de todos los proyectos. Por defecto se usa `%LOCALAPPDATA%\Velox-History-v1`, 256 MiB y hasta 500 puntos. Elige una carpeta local existente y un límite de 16–4096 MiB. Al cambiar de carpeta, los puntos anteriores permanecen en su sitio. Vuelve a la ruta anterior para abrirlos o eliminarlos. Al alcanzar el límite se detiene la creación. Confirma la eliminación individual con **×** o borra el historial de todos los proyectos de la ubicación actual.
+
 ## Actualizaciones
 
 En **Ajustes → Actualizaciones**, pulsa **Buscar actualizaciones**. Velox solo consulta GitHub al pulsar el botón. Si hay una versión estable más reciente, verás un punto junto a la sección y podrás consultar las novedades.
@@ -94,7 +104,7 @@ Pulsa **Ctrl+Mayús+S** para guardar hasta 32 paneles con sus perfiles, carpetas
 
 Los archivos `velox.workspaces.json` y `velox.session.json` se guardan junto al ejecutable y pueden contener rutas privadas. El seguimiento de carpetas funciona con el indicador estándar de PowerShell y CMD. En otras consolas se usa la última carpeta de Windows reconocida.
 
-Arrastra archivos a un panel para insertar sus rutas. Usa Ctrl y clic para abrir un enlace web, o Ctrl y clic derecho para copiarlo. En aplicaciones de consola que usan el ratón, mantén pulsada Mayús para seleccionar texto. En la búsqueda puedes distinguir mayúsculas y usar expresiones regulares. Enter y Mayús+Enter recorren los resultados en ambas direcciones.
+Arrastra archivos a un panel para insertar sus rutas. Mantén **Ctrl** sobre una ruta, dirección web o etiqueta con destino entre paréntesis para subrayarla. **Ctrl + clic** abre los archivos de texto en Velox, las carpetas en el Explorador y las páginas web en el navegador predeterminado. Usa `D:/proyecto/main.rs:42:7` o `file:///D:/proyecto/README.md#L42` para ir a una línea. Encierra las rutas con espacios entre comillas o paréntesis. **Ctrl + clic derecho** copia el destino. **Ctrl+Mayús + clic** muestra el archivo en el Explorador. En aplicaciones de consola que usan el ratón, mantén pulsada Mayús para seleccionar texto. En la búsqueda puedes distinguir mayúsculas y usar expresiones regulares. Enter y Mayús+Enter recorren los resultados en ambas direcciones.
 
 ## Sugerencias y apariencia
 
