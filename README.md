@@ -11,7 +11,7 @@ PowerShell · CMD · Git Bash · WSL
 [![Latest release](https://img.shields.io/github/v/release/GRSdzn/velox-terminal?label=release&color=5fdcbb)](https://github.com/GRSdzn/velox-terminal/releases/latest)
 [![MIT license](https://img.shields.io/badge/license-MIT-91acff)](LICENSE)
 
-**[Windows x64 installer · v0.5.0](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.0/velox-terminal-0.5.0-windows-x64-setup.exe)** &nbsp; · &nbsp; **[Portable ZIP](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.0/velox-terminal-0.5.0-windows-x64-portable.zip)** &nbsp; · &nbsp; [SHA-256](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.0/SHA256SUMS.txt)
+**[Windows x64 installer · v0.5.1](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.1/velox-terminal-0.5.1-windows-x64-setup.exe)** &nbsp; · &nbsp; **[Portable ZIP](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.1/velox-terminal-0.5.1-windows-x64-portable.zip)** &nbsp; · &nbsp; [SHA-256](https://github.com/GRSdzn/velox-terminal/releases/download/v0.5.1/SHA256SUMS.txt)
 
 [English guide](docs/guide.en.md) &nbsp; · &nbsp; [Русский](docs/guide.ru.md) &nbsp; · &nbsp; [Español](docs/guide.es.md) &nbsp; · &nbsp; [What's new](CHANGELOG.md)
 
@@ -46,7 +46,7 @@ See the [file browser](docs/files.png), [commit graph](docs/git-graph.png) and [
 
 Press **Ctrl+V** with an image on the clipboard. Hover over the thumbnail for a larger preview and click it to copy the path. Use **Tab** to insert the queued paths or **Esc** to discard unused images. In Markdown, Velox creates a relative image link.
 
-In compatible Windows versions of Codex CLI under PowerShell and CMD, images appear as numbered attachments. Hover over `[Image #1]` to inspect a picture pasted through Velox. Use the wheel to page through chat history.
+In compatible Windows versions of Codex CLI under PowerShell and CMD, images appear as numbered attachments. Hover over `[Image #1]` to inspect a picture pasted through Velox. Scroll through supported chat views three lines at a time. Hold **Shift** to scroll the terminal buffer.
 
 ## Local completion
 

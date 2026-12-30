@@ -183,6 +183,24 @@ pub fn current_notes() -> &'static str {
     // Only show a translation written for this version. New builds fall back
     // to the entry packaged from CHANGELOG.md until translations are ready.
     match (VERSION, crate::i18n::language()) {
+        ("0.5.1", 0) => concat!(
+            "## Ссылки и ввод\n",
+            "- Зажмите Ctrl и наведите курсор на ссылку. Левый клик открывает адрес, правый копирует его. Ctrl+Shift+O показывает метки для навигации с клавиатуры.\n",
+            "- Ctrl+Shift+←/→ выделяет слова в пределах одной строки ввода CMD, Windows PowerShell и Codex.\n",
+            "- В поддерживаемых чатах Codex колесо прокручивает по три строки. Запросы, действия и время работы выделены цветом.\n",
+            "## Диагностика и история\n",
+            "- Ctrl+Alt+B открывает ошибки сборки. F8 и Shift+F8 переходят между ними.\n",
+            "- Ctrl+Alt+L открывает локальную историю файлов. Снимки не шифруются и не учитывают правила .gitignore. Не создавайте их в папках с конфиденциальными данными."
+        ),
+        ("0.5.1", 2) => concat!(
+            "## Enlaces y edición\n",
+            "- Mantén Ctrl sobre un enlace. El clic izquierdo lo abre y el derecho lo copia. Ctrl+Mayús+O muestra etiquetas para navegar con el teclado.\n",
+            "- Ctrl+Mayús+←/→ selecciona palabras dentro de una línea de CMD, Windows PowerShell y Codex.\n",
+            "- En chats compatibles de Codex, la rueda desplaza tres líneas. Las solicitudes, acciones y tiempos se distinguen por color.\n",
+            "## Diagnóstico e historial\n",
+            "- Ctrl+Alt+B muestra los errores de compilación. F8 y Mayús+F8 permiten recorrerlos.\n",
+            "- Ctrl+Alt+L abre el historial local. Las copias no se cifran ni respetan las reglas de .gitignore. Evita las carpetas con datos privados."
+        ),
         ("0.5.0", 0) => concat!(
             "## Окна и вкладки\n",
             "- При привязке окна к краю экрана углы становятся прямыми. После открепления возвращается выбранное скругление.\n",

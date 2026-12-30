@@ -1,3 +1,28 @@
+# Velox Terminal v0.5.1
+
+## Navigate terminal output
+
+- Hold Ctrl over a link to see its destination directly above the text. Ctrl+click opens a website in your browser or a local text file in the editor. Ctrl+right-click copies the address and shows a checkmark when copying succeeds.
+- Press Ctrl+Shift+O to label visible links, paths and commit hashes. Type the letters to open a target, hold Ctrl to copy it or Shift to insert it without running a command.
+- At standard CMD, Windows PowerShell and Codex prompts, Ctrl+Shift+Left or Right selects words within one input row. Copy, delete or type to replace the selection.
+
+## Smoother Codex chat
+
+- In supported Codex CLI views, the wheel scrolls three lines per notch while the input stays in place. Hold Shift to scroll the terminal buffer.
+- Command highlighting uses your ANSI palette to distinguish requests, tool activity and elapsed time. Explicit colors from the CLI take priority.
+
+## Build diagnostics and local checkpoints
+
+- Ctrl+Alt+B opens problems from the last recognized build. Use F8 and Shift+F8 to jump between source locations.
+- Ctrl+Alt+L lets you save a local checkpoint, compare files and restore a version in the editor. Review it before pressing Ctrl+S to write to disk.
+- Checkpoints are compressed without encryption and do not follow Git ignore rules. Avoid folders with private data.
+
+## Update from 0.5.0
+
+Save your work, then choose Settings → Updates → Update and restart. Tabs and folders reopen in fresh shells. Running commands stop. For earlier versions, use the Windows x64 installer or portable ZIP below.
+
+---
+
 # Velox Terminal v0.5.0
 
 ## Screenshots and chat history
