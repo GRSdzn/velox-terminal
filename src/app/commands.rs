@@ -423,7 +423,9 @@ impl Velox {
                         continue;
                     }
                     if let Some(p) = self.active() {
-                        p.send(s);
+                        if !p.replace_input(&s) {
+                            p.send(s);
+                        }
                     }
                 }
                 Event::Paste(s) if !(mods.ctrl && mods.shift) => {
@@ -470,6 +472,23 @@ impl Velox {
                     let lang = self.settings.hints_locale();
                     let hints = self.settings.hints;
                     let Some(pane) = self.active() else { continue };
+                    if code == Key::Escape && m.is_none() && pane.cancel_word_selection() {
+                        continue;
+                    }
+                    if m.ctrl
+                        && m.shift
+                        && !m.alt
+                        && matches!(code, Key::ArrowLeft | Key::ArrowRight)
+                        && pane.select_word(code)
+                    {
+                        continue;
+                    }
+                    if matches!(code, Key::Backspace | Key::Delete)
+                        && !m.alt
+                        && pane.replace_input("")
+                    {
+                        continue;
+                    }
                     let word =
                         code == Key::ArrowRight && m.ctrl && !m.alt && !m.shift && !m.mac_cmd;
                     if hints

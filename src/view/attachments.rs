@@ -47,7 +47,7 @@ fn row_text(screen: &Screen, row: u16) -> String {
     screen.contents_between(row, 0, row, screen.size().1.get())
 }
 
-fn composer(screen: &Screen) -> Option<u16> {
+pub(super) fn composer(screen: &Screen) -> Option<u16> {
     let row = screen.cursor_position().0;
     (0..=row)
         .rev()

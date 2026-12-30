@@ -477,7 +477,10 @@ impl Velox {
                 .unwrap()
                 .screen()
                 .bracketed_paste();
-            pane.send(input::paste(text, bracketed));
+            let data = input::paste(text, bracketed);
+            if !pane.replace_input(&data) {
+                pane.send(data);
+            }
         }
     }
 

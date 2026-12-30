@@ -26,11 +26,13 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
-    pub fn new(session: &Session) -> Option<Self> {
+    pub fn new(pane: &Pane) -> Option<Self> {
+        let session = &pane.session;
         let parser = session.parser.lock().unwrap();
-        let screen = parser.screen();
+        let screen = pane.transcript.screen(parser.screen());
         let cwd = crate::hints::directory(screen, session.profile.name);
-        let links = collect(screen, cwd.as_deref().or(session.directory.as_deref()));
+        let mut links = collect(screen, cwd.as_deref().or(session.directory.as_deref()));
+        links.retain(|link| link.span.0 .0 < session.size.0);
         (!links.is_empty()).then(|| Self {
             links,
             prefix: None,

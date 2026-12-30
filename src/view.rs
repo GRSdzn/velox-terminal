@@ -3,6 +3,7 @@ mod grid;
 mod links;
 mod mouse;
 mod selection;
+mod transcript;
 use crate::palette::{self, COUNT};
 use crate::session::{Session, HISTORY};
 use eframe::egui::{
@@ -166,6 +167,7 @@ pub struct Pane {
     grid: grid::Grid,
     last_input: std::time::Instant,
     mouse: mouse::Mouse,
+    transcript: transcript::Transcript,
     pub attachments: attachments::Attachments,
     pub project: crate::project::Project,
     pub hint: Option<crate::hints::Hint>,
@@ -174,6 +176,7 @@ pub struct Pane {
     pub title: String,
     pub session: Session,
     selection: Option<Selection>,
+    word_anchor: Option<Cell>,
     motion: ScrollMotion,
 }
 
@@ -193,6 +196,7 @@ impl Pane {
             grid: Default::default(),
             last_input: std::time::Instant::now(),
             mouse: Default::default(),
+            transcript: Default::default(),
             attachments: Default::default(),
             title: String::new(),
             hint: None,
@@ -201,14 +205,20 @@ impl Pane {
             dismissed: false,
             session,
             selection: None,
+            word_anchor: None,
             motion: ScrollMotion::default(),
         }
     }
 
     pub fn copy(&mut self, ctx: &egui::Context) -> bool {
+        if let Some((_, text)) = self.selected_input() {
+            ctx.copy_text(text);
+            self.clear_selection();
+            return true;
+        }
         if let Some(sel) = self.selection.take() {
             let parser = self.session.parser.lock().unwrap();
-            ctx.copy_text(sel.text(parser.screen()));
+            ctx.copy_text(sel.text(self.transcript.screen(parser.screen())));
             true
         } else {
             false
@@ -216,12 +226,14 @@ impl Pane {
     }
 
     pub fn send(&mut self, data: impl Into<Vec<u8>>) {
+        self.word_anchor = None;
         self.dismissed = false;
         self.hint = None;
         // A repaint can precede the shell echo. Don't offer the old suffix
         // again in that frame, especially when Right is held down.
         self.hint_blocked_at = Some(self.session.revision());
         self.motion = ScrollMotion::default();
+        self.transcript = Default::default();
         self.selection = None;
         self.last_input = std::time::Instant::now();
         let data = data.into();
@@ -233,6 +245,8 @@ impl Pane {
     }
 
     pub fn scroll(&mut self, lines: isize) {
+        self.word_anchor = None;
+        self.transcript = Default::default();
         self.selection = None;
         let mut parser = self.session.parser.lock().unwrap();
         let before = parser.screen().scrollback();
@@ -242,6 +256,8 @@ impl Pane {
     }
 
     pub fn highlight(&mut self, hit: crate::search::Hit) {
+        self.word_anchor = None;
+        self.transcript = Default::default();
         self.motion = ScrollMotion::default();
         let mut parser = self.session.parser.lock().unwrap();
         let rows = usize::from(parser.screen().size().0.get());
@@ -255,6 +271,7 @@ impl Pane {
     }
 
     pub fn clear_selection(&mut self) {
+        self.word_anchor = None;
         self.selection = None;
     }
 
@@ -289,6 +306,8 @@ impl Pane {
         let muted = crate::ui::mix(background, colors[palette::TEXT], 0.66);
         let (origin, (rows, cols)) = grid_bounds(rect, step, padding);
         if self.session.size != (rows, cols) {
+            self.word_anchor = None;
+            self.transcript = Default::default();
             self.selection = None;
             self.motion = ScrollMotion::default();
         }
@@ -303,7 +322,19 @@ impl Pane {
             )
         };
         let reported = mouse_reporting && self.mouse.report(&self.session, &response, point);
-        let paged = !reported && self.mouse.transcript(&self.session, &response);
+        let paged = !reported
+            && self
+                .transcript
+                .handle(&self.session, &response, step.y, theme.motion);
+        if paged {
+            self.clear_selection();
+        }
+        if response.is_pointer_button_down_on() || response.clicked() {
+            self.word_anchor = None;
+        }
+        if reported {
+            self.transcript = Default::default();
+        }
         if response.hovered() && !reported && !paged && !ui.input(|i| i.modifiers.ctrl) {
             let scroll = ui.input(|i| i.raw_scroll_delta.y);
             let lines = self.motion.lines(scroll);
@@ -312,10 +343,17 @@ impl Pane {
             }
         }
         let ctrl = ui.input(|i| i.modifiers.ctrl);
+        let grid = Rect::from_min_size(origin, vec2(cols as f32 * step.x, rows as f32 * step.y));
         let link = response
             .hover_pos()
-            .filter(|_| ctrl && self.motion.remaining == 0.)
-            .and_then(|pos| Link::at(self.session.parser.lock().unwrap().screen(), point(pos)));
+            .filter(|pos| ctrl && self.motion.remaining == 0. && grid.contains(*pos))
+            .and_then(|pos| {
+                Link::at(
+                    self.transcript
+                        .screen(self.session.parser.lock().unwrap().screen()),
+                    point(pos),
+                )
+            });
         let picture = response
             .hover_pos()
             .filter(|_| !reported && self.motion.remaining == 0.)
@@ -326,7 +364,7 @@ impl Pane {
                     return None;
                 }
                 self.attachments
-                    .hover(parser.screen(), cell)
+                    .hover(self.transcript.screen(parser.screen()), cell)
                     .map(|(pic, left, right)| {
                         let at = origin + vec2(left as f32 * step.x, cell.0 as f32 * step.y);
                         let bounds =
@@ -341,12 +379,14 @@ impl Pane {
                 let cell = point(pos);
                 if response.triple_clicked() {
                     self.selection = Some(Selection::line(
-                        self.session.parser.lock().unwrap().screen(),
+                        self.transcript
+                            .screen(self.session.parser.lock().unwrap().screen()),
                         cell.0,
                     ));
                 } else if response.double_clicked() {
                     self.selection = Some(Selection::word(
-                        self.session.parser.lock().unwrap().screen(),
+                        self.transcript
+                            .screen(self.session.parser.lock().unwrap().screen()),
                         cell,
                     ));
                 }
@@ -372,7 +412,8 @@ impl Pane {
         {
             if let Some(selection) = self.selection {
                 let parser = self.session.parser.lock().unwrap();
-                ui.ctx().copy_text(selection.text(parser.screen()));
+                ui.ctx()
+                    .copy_text(selection.text(self.transcript.screen(parser.screen())));
             }
         }
         if !theme.motion || response.is_pointer_button_down_on() {
@@ -383,10 +424,7 @@ impl Pane {
         if moving {
             ui.ctx().request_repaint();
         }
-        let mut painter = ui.painter_at(Rect::from_min_size(
-            origin,
-            vec2(cols as f32 * step.x, rows as f32 * step.y),
-        ));
+        let mut painter = ui.painter_at(grid);
         // Keep terminal colours accurate while previewing appearance settings.
         painter.set_fade_to_color(None);
         let mut parser = self.session.parser.lock().unwrap();
@@ -397,13 +435,21 @@ impl Pane {
         let visual = (target as f32 - lag).max(0.);
         let first = visual.ceil() as usize;
         let fraction = first as f32 - visual;
+        let codex = parser.callbacks().codex(parser.screen());
+        let selection = self.word_selection(parser.screen()).or(self.selection);
+        let (window, display, fraction) = match self.transcript.view() {
+            Some((window, view, offset)) if codex => (Some(window), view, offset),
+            _ => (None, parser.screen_mut(), fraction),
+        };
         let changed = self.grid.update(
-            parser.screen_mut(),
+            display,
             grid::Key {
+                codex,
+                window,
                 revision,
                 first,
-                extra: fraction > 0.,
-                selection: self.selection,
+                extra: window.is_none() && fraction > 0.,
+                selection,
                 colors: *colors,
                 color_prompt,
                 syntax: settings.syntax,
@@ -426,7 +472,7 @@ impl Pane {
             && show_cursor
             && !self.dismissed
             && self.hint_blocked_at != Some(revision)
-            && self.selection.is_none();
+            && selection.is_none();
         let prompt = if show_hint {
             crate::hints::prompt(screen, self.session.profile.name)
         } else {
@@ -467,6 +513,7 @@ impl Pane {
         } else if let Some(link) = link {
             open = link.show(&painter, &response, origin, step, cols, accent);
         }
+        links::paint_copy_mark(&response, theme);
         self.hint = None;
         if show_cursor {
             let pos = origin + vec2(c.min(cols - 1) as f32 * step.x, r as f32 * step.y);

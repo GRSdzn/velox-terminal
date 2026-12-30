@@ -62,12 +62,7 @@ impl UiTest {
     }
 }
 
-#[test]
-fn ctrl_hover_and_click_route_links_without_sending_input() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("Мой отчёт.md");
-    fs::write(&path, "один\nдва\nтри").unwrap();
-    let file = path.display().to_string().replace('\\', "/");
+fn link_terminal() -> UiTest {
     let mut ui = UiTest::new();
     let profile = ui.app.default_profile();
     ui.app.profiles[profile].args = &["/d", "/c", "exit"];
@@ -87,6 +82,108 @@ fn ctrl_hover_and_click_route_links_without_sending_input() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     ui.frame(vec![]);
+    ui
+}
+
+#[test]
+fn ctrl_shift_arrows_extend_from_the_original_caret() {
+    let mut ui = link_terminal();
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let select = |ui: &mut UiTest, key| {
+        let mods = ctrl | Modifiers::SHIFT;
+        ui.modified(
+            vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            }],
+            mods,
+        );
+    };
+    let echo = |ui: &mut UiTest, text: &str| {
+        ui.app.tabs[0]
+            .pane()
+            .session
+            .parser
+            .lock()
+            .unwrap()
+            .process(text.as_bytes());
+    };
+    // Replay the cursor echoes of a console line editor without writing
+    // anything to a live command prompt or the system clipboard.
+    echo(&mut ui, "\x1b[2J\x1b[HD:\\>one два three");
+    select(&mut ui, Key::ArrowLeft);
+    echo(&mut ui, "\x1b[5D");
+    select(&mut ui, Key::ArrowLeft);
+    echo(&mut ui, "\x1b[4D");
+    let copy = ui.modified(vec![Event::Copy], ctrl);
+    assert!(copy
+        .platform_output
+        .commands
+        .iter()
+        .any(|e| matches!(e,egui::OutputCommand::CopyText(t) if t=="два three")));
+    select(&mut ui, Key::ArrowRight);
+    echo(&mut ui, "\x1b[4C");
+    let copy = ui.modified(vec![Event::Copy], ctrl);
+    assert!(copy
+        .platform_output
+        .commands
+        .iter()
+        .any(|e| matches!(e,egui::OutputCommand::CopyText(t) if t=="два ")));
+}
+
+#[test]
+fn ctrl_tooltip_tracks_the_hovered_segment_on_the_first_frame() {
+    let mut ui = link_terminal();
+    let v = ui.app.launch_viewport(&ui.ctx);
+    let layout = v.layout(Layout::Stack, 1, 0, 0.5, false);
+    let (origin, (_, cols)) =
+        crate::view::grid_bounds(layout.area(0), v.step, ui.app.settings.padding);
+    let web = "https://example.org/docs";
+    let file = "D:/projects/demo/docs/QA.ru.md";
+    // The URL starts 12 cells from the right edge, then wraps to the left.
+    let content = format!(
+        "\x1b[2J\x1b[H<{web}>\x1b[10;{}HОтчёт ({file})\x1b[16;{}H{web}",
+        cols / 2,
+        cols - 11
+    );
+    ui.app.tabs[0]
+        .pane()
+        .session
+        .parser
+        .lock()
+        .unwrap()
+        .process(content.as_bytes());
+    let at = |row: u16, col: u16| {
+        origin + vec2((col as f32 + 0.5) * v.step.x, (row as f32 + 0.5) * v.step.y)
+    };
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let mut hover = |point, target| {
+        let frame = ui.modified(vec![Event::PointerMoved(point)], ctrl);
+        text_at(&frame, target).expect("missing link tooltip")
+    };
+    let top = hover(at(0, 2), web);
+    assert!(top.y > origin.y + v.step.y && top.y < origin.y + v.step.y + 32.);
+    let middle = hover(at(9, cols / 2), file);
+    assert!(middle.x > 200. && middle.x < at(9, cols / 2).x);
+    assert!(middle.y < at(9, 0).y && middle.y > at(9, 0).y - 120.);
+    assert_eq!(middle, hover(at(9, cols / 2 + 3), file));
+    let right = hover(at(15, cols - 2), web);
+    let left = hover(at(16, 1), web);
+    assert!(right.x > at(15, cols / 2).x && left.x < origin.x + 32.);
+    assert!(right.y < at(15, 0).y && (left.y - right.y - v.step.y).abs() <= 1.);
+    assert!(text_at(&ui.frame(vec![]), web).is_none());
+}
+
+#[test]
+fn ctrl_hover_and_click_route_links_without_sending_input() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Мой отчёт.md");
+    fs::write(&path, "один\nдва\nтри").unwrap();
+    let file = path.display().to_string().replace('\\', "/");
+    let mut ui = link_terminal();
     let v = ui.app.launch_viewport(&ui.ctx);
     let layout = v.layout(Layout::Stack, 1, 0, 0.5, false);
     let (origin, _) = crate::view::grid_bounds(layout.area(0), v.step, ui.app.settings.padding);
@@ -125,12 +222,52 @@ fn ctrl_hover_and_click_route_links_without_sending_input() {
     ui.click(at(1.));
     assert!(ui.app.studio.active.is_none());
     let copy = click(&mut ui, at(1.), PointerButton::Secondary);
+    let address = format!("{file}:2:2");
+    let pos = text_at(&hover, &address).unwrap();
+    assert_eq!(text_at(&copy, &address), Some(pos));
+    let copied = crate::i18n::tr("Copied");
+    let shortcuts = crate::i18n::tr("Ctrl+right-click to copy");
+    let has_shortcuts = |output: &FullOutput| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(shortcuts)))
+    };
+    assert!(has_shortcuts(&hover));
+    assert!(!has_shortcuts(&copy));
+    assert!(text_at(&copy, copied).unwrap().y > pos.y);
+    let mark = ui.frame(vec![]);
+    assert_eq!(text_at(&mark, &address), Some(pos));
+    let end = mark
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == copied => {
+                Some(t.galley.rows.last()?.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(mark.shapes.iter().any(|s| matches!(&s.shape, Shape::Path(p)
+        if p.points.len() == 3 && p.points[0].x > end.right()
+        && p.points[2].x < end.right() + 21. && end.y_range().contains(p.points[0].y))));
+    for _ in 0..65 {
+        ui.frame(vec![]);
+    }
+    assert!(text_at(&ui.frame(vec![]), &address).is_none());
+    let restored = ui.modified(vec![Event::PointerMoved(at(1.))], ctrl);
+    assert!(has_shortcuts(&restored));
+    assert!(text_at(&restored, copied).is_none());
+    assert!(text_at(&restored, &address).is_some());
     assert!(copy
         .platform_output
         .commands
         .iter()
         .any(|e| matches!(e,egui::OutputCommand::CopyText(t) if t==&format!("{file}:2:2"))));
     assert!(ui.app.studio.active.is_none());
+    let browser_copy = click(&mut ui, at(0.), PointerButton::Secondary);
+    assert!(text_at(&browser_copy, copied).is_some());
+    assert!(!has_shortcuts(&browser_copy));
     let web = click(&mut ui, at(0.), PointerButton::Primary);
     assert!(web.platform_output.commands.iter().any(|e|matches!(e,egui::OutputCommand::OpenUrl(target) if target.url=="https://example.org/a?x=1#about")));
     click(&mut ui, at(1.), PointerButton::Primary);
@@ -415,10 +552,16 @@ fn studio_tree_keyboard_selection_word_deletion_and_file_switch() {
     wait(&mut ui, "first.rs");
     press(&mut ui, Key::Enter, Modifiers::NONE);
     wait(&mut ui, "привет мир сегодня");
+    press(&mut ui, Key::End, ctrl);
+    press(&mut ui, Key::ArrowLeft, ctrl);
+    press(&mut ui, Key::ArrowRight, ctrl);
+    press(&mut ui, Key::ArrowLeft, ctrl | Modifiers::SHIFT);
+    ui.frame(vec![Event::Text("завтра".into())]);
+    wait(&mut ui, "привет мир завтра");
     press(&mut ui, Key::Home, ctrl);
     press(&mut ui, Key::ArrowRight, ctrl | Modifiers::SHIFT);
     press(&mut ui, Key::Backspace, Modifiers::NONE);
-    wait(&mut ui, "мир сегодня");
+    wait(&mut ui, "мир завтра");
     press(&mut ui, Key::End, ctrl);
     press(&mut ui, Key::Backspace, ctrl);
     wait(&mut ui, "мир ");

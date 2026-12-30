@@ -9,7 +9,7 @@ impl Velox {
         let Some(pane) = self.active() else {
             return;
         };
-        pane.targets = Targets::new(&pane.session);
+        pane.targets = Targets::new(pane);
         if pane.targets.is_none() {
             self.notice(tr("No visible links"));
         } else {

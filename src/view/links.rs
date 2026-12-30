@@ -65,6 +65,64 @@ pub(super) struct Link {
     local: Option<LocalLink>,
 }
 
+#[derive(Clone)]
+struct CopyMark {
+    tooltip: Vec<egui::Shape>,
+    target: egui::Id,
+    center: Pos2,
+    start: f64,
+    anchor: Rect,
+}
+
+fn copy_address(_response: &egui::Response, text: &str) -> bool {
+    #[cfg(not(test))]
+    {
+        clipboard_win::set_clipboard_string(text).is_ok()
+    }
+    #[cfg(test)]
+    {
+        // Keep headless UI tests away from the user's clipboard.
+        _response.ctx.copy_text(text.to_owned());
+        true
+    }
+}
+
+pub(super) fn paint_copy_mark(response: &egui::Response, theme: Theme) {
+    let ctx = &response.ctx;
+    let id = response.id.with("link-copy");
+    let Some(mark) = ctx.data(|d| d.get_temp::<CopyMark>(id)) else {
+        return;
+    };
+    let age = (ctx.input(|i| i.time) - mark.start) as f32;
+    if age >= 1. {
+        ctx.data_mut(|d| d.remove::<CopyMark>(id));
+        ctx.request_repaint();
+        return;
+    }
+    let t = if theme.motion {
+        (age / 0.12).min((1. - age) / 0.2).clamp(0., 1.)
+    } else {
+        1.
+    };
+    let alpha = t * t * (3. - 2. * t);
+    if theme.motion && (age < 0.12 || age >= 0.8) {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(
+            (if theme.motion { 0.8 } else { 1. }) - age,
+        ));
+    }
+    let mut p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
+    p.extend(mark.tooltip);
+    p.set_opacity(alpha);
+    let c = mark.center;
+    let ink = theme.readable(C::from_rgb(90, 211, 152));
+    p.add(egui::Shape::line(
+        vec![c + vec2(-5., 0.), c + vec2(-1.5, 3.5), c + vec2(5., -4.)],
+        Stroke::new(1.8_f32, ink),
+    ));
+}
+
 fn end_of_link(rest: &str, before: &str, local: bool) -> usize {
     let opener = before.chars().next_back();
     if let Some(mark @ ('\u{22}' | '\'' | '\u{60}' | '<')) = opener {
@@ -216,6 +274,120 @@ impl Link {
         None
     }
 
+    // Measure before painting so switching links never uses the previous
+    // address's size. The tooltip layer leaves terminal clicks untouched.
+    fn tooltip(&self, response: &egui::Response, anchor: Rect, pointer_x: f32) {
+        let ctx = &response.ctx;
+        let id = response.id.with("link-copy");
+        let copied = response.secondary_clicked() && copy_address(response, &self.text);
+        if let Some(mark) = ctx.data(|d| d.get_temp::<CopyMark>(id)) {
+            if mark.anchor == anchor
+                && mark.target == egui::Id::new(&self.text)
+                && ctx.input(|i| i.time) - mark.start < 1.
+                && !response.secondary_clicked()
+            {
+                return;
+            }
+            ctx.data_mut(|d| d.remove::<CopyMark>(id));
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            response.id.with("link"),
+        ));
+        let style = ctx.style();
+        let frame = egui::Frame::popup(&style)
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(10, 7));
+        let margin = frame.total_margin();
+        let bounds = ctx.screen_rect().shrink(6.) - margin;
+        let top_limit = anchor.top() - 6. - margin.bottom;
+        let bottom_start = anchor.bottom() + 6. + margin.top;
+        let above = top_limit - bounds.top();
+        let below = bounds.bottom() - bottom_start;
+        let height = above.max(below);
+        let width = bounds.width().min(440.);
+        let font = egui::TextStyle::Monospace.resolve(&style);
+        let line = painter.fonts(|f| f.row_height(&font));
+        const CHECK_SPACE: f32 = 20.;
+        if width < line + CHECK_SPACE || height < line {
+            return;
+        }
+        let ink = style.visuals.text_color();
+        let mut job = egui::text::LayoutJob::simple(self.text.clone(), font, ink, width);
+        job.wrap.max_rows = (height / line) as usize;
+        let address = painter.layout_job(job);
+        let hint = if self.local.is_some() {
+            tr("Ctrl+click to open · Ctrl+Shift+click to show in Explorer")
+        } else {
+            tr("Open in browser")
+        };
+        let help = painter.layout(
+            format!("{hint}\n{}", tr("Ctrl+right-click to copy")),
+            egui::TextStyle::Body.resolve(&style),
+            style.visuals.weak_text_color(),
+            width,
+        );
+        let mut size = address.size();
+        let help_y = size.y + 4.;
+        let show_help = help_y + help.size().y <= height;
+        if show_help {
+            size.x = size.x.max(help.size().x);
+            size.y = help_y + help.size().y;
+        }
+        // Stay centered over the segment until a very long link would
+        // put the pointer outside the tooltip's horizontal extent.
+        let reach = (size.x * 0.5 - 24.).max(0.);
+        let center = anchor
+            .center()
+            .x
+            .clamp(pointer_x - reach, pointer_x + reach);
+        let x = (center - size.x * 0.5)
+            .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+        let y = if size.y <= above {
+            top_limit - size.y
+        } else {
+            bottom_start
+        };
+        let pos = pos2(x, y);
+        let mut tooltip = vec![
+            frame.paint(Rect::from_min_size(pos, size)),
+            egui::Shape::galley(pos, address, ink),
+        ];
+        if !show_help {
+            painter.extend(tooltip);
+            return;
+        }
+        if copied {
+            let label = painter.layout(
+                tr("Copied").to_owned(),
+                egui::TextStyle::Body.resolve(&style),
+                ink,
+                size.x - CHECK_SPACE,
+            );
+            let y = help_y + (size.y - help_y - label.size().y) * 0.5;
+            let at = pos + vec2(0., y);
+            let last = label.rows.last().unwrap().rect;
+            let center = at + vec2(last.right() + 12., last.center().y);
+            tooltip.push(egui::Shape::galley(at, label, ink));
+            let start = ctx.input(|i| i.time);
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    id,
+                    CopyMark {
+                        tooltip,
+                        target: egui::Id::new(&self.text),
+                        center,
+                        start,
+                        anchor,
+                    },
+                )
+            });
+            return;
+        }
+        tooltip.push(egui::Shape::galley(pos + vec2(0., help_y), help, ink));
+        painter.extend(tooltip);
+    }
+
     pub(super) fn show(
         self,
         painter: &egui::Painter,
@@ -225,6 +397,8 @@ impl Link {
         cols: u16,
         ink: C,
     ) -> Option<LocalLink> {
+        let pointer = response.hover_pos()?;
+        let hovered_row = ((pointer.y - origin.y) / step.y) as u16;
         let ((start, left), (end, right)) = self.span.sorted();
         for row in start..=end {
             let x0 = origin.x
@@ -239,32 +413,20 @@ impl Link {
                 } else {
                     cols as f32 * step.x
                 };
-            painter.hline(
-                x0..=x1,
-                origin.y + (row + 1) as f32 * step.y - 2.,
-                Stroke::new(1_f32, ink),
-            );
+            let top = origin.y + f32::from(row) * step.y;
+            painter.hline(x0..=x1, top + step.y - 2., Stroke::new(1_f32, ink));
+            if row == hovered_row {
+                let anchor = Rect::from_min_max(pos2(x0, top), pos2(x1, top + step.y));
+                self.tooltip(response, anchor, pointer.x);
+            }
         }
         response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        let hint = if self.local.is_some() {
-            tr("Ctrl+click to open · Ctrl+Shift+click to show in Explorer")
-        } else {
-            tr("Open in browser")
-        };
-        response.clone().on_hover_ui(|ui| {
-            ui.set_max_width(440.);
-            ui.add(egui::Label::new(egui::RichText::new(&self.text).monospace()).wrap());
-            ui.weak(hint);
-            ui.weak(tr("Ctrl+right-click to copy"));
-        });
         if response.clicked() {
             if let Some(mut file) = self.local {
                 file.reveal = response.ctx.input(|i| i.modifiers.shift);
                 return Some(file);
             }
             response.ctx.open_url(egui::OpenUrl::new_tab(self.text));
-        } else if response.secondary_clicked() {
-            response.ctx.copy_text(self.text);
         }
         None
     }

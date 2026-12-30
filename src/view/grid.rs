@@ -2,6 +2,44 @@
 //! hints and hover effects can change without revisiting the terminal cells.
 use super::*;
 
+// ConPTY often leaves both prompts and status text at the default ink.
+// Only supply a fallback for recognizable Codex UI rows, never code or SGR.
+fn codex_ink(text: &str) -> Option<usize> {
+    let status = text.trim_start_matches([' ', '─', '━']);
+    if text.starts_with("› ") || text == "›" {
+        Some(12)
+    } else if status.starts_with("Worked for ")
+        || status.starts_with("Working (")
+        || status.starts_with("• Working (")
+    {
+        Some(11)
+    } else if status.starts_with("↓ Back to bottom") || status.starts_with("New activity ·") {
+        Some(6)
+    } else if status.starts_with("⚠") || status.starts_with("Warning:") {
+        Some(3)
+    } else if status.starts_with("✖") || status.starts_with("Error:") {
+        Some(9)
+    } else if let Some(message) = text.strip_prefix("• ") {
+        [
+            "Ran ",
+            "Running ",
+            "Explored",
+            "Read ",
+            "Searched ",
+            "Edited ",
+            "Added ",
+            "Deleted ",
+            "Updated Plan",
+            "Called ",
+        ]
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+        .then_some(13)
+    } else {
+        None
+    }
+}
+
 // Classify cells without building another copy of a command or changing its text.
 // Explicit SGR colours from the shell always take precedence.
 #[derive(Default)]
@@ -58,6 +96,8 @@ struct Run {
 
 #[derive(PartialEq)]
 pub(super) struct Key {
+    pub codex: bool,
+    pub window: Option<transcript::Window>,
     pub revision: u64,
     pub first: usize,
     pub extra: bool,
@@ -118,7 +158,13 @@ impl Grid {
             } else {
                 slot
             };
-            let prompt = if !continuation
+            let role = if key.codex && key.syntax {
+                codex_ink(&screen.contents_between(row, 0, row, cols))
+            } else {
+                None
+            };
+            let prompt = if !key.codex
+                && !continuation
                 && (key.color_prompt || key.syntax || key.separators)
                 && !screen.alternate_screen()
             {
@@ -143,7 +189,11 @@ impl Grid {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let base_fg = if col < prompt && key.color_prompt {
+                let base_fg = if let Some(index) = role {
+                    colors[index]
+                } else if key.codex && key.syntax && col == 0 && cell.contents() == "•" {
+                    colors[10]
+                } else if col < prompt && key.color_prompt {
                     colors[palette::PROMPT]
                 } else if key.syntax && command_line && col >= prompt {
                     colors[syntax.next(cell.contents().chars().next().unwrap_or(' '))]
@@ -202,10 +252,25 @@ impl Grid {
                 painter.hline(painter.clip_rect().x_range(), top, rule);
             }
         }
+        let window = self.key.as_ref().and_then(|k| k.window);
+        let body = window.map(|w| {
+            let mut clip = painter.clip_rect();
+            clip.min.y = clip.min.y.max(origin.y + f32::from(w.start) * step.y);
+            clip.max.y = clip.max.y.min(origin.y + f32::from(w.end) * step.y);
+            painter.with_clip_rect(clip)
+        });
         for run in &self.runs {
+            let (painter, slot, shift) = match (window, &body) {
+                (Some(w), Some(p)) if run.slot == w.extra => (p, w.end, fraction),
+                (Some(w), Some(p)) if (w.start..w.end).contains(&run.slot) => {
+                    (p, run.slot, fraction)
+                }
+                (Some(_), _) => (painter, run.slot, 0.),
+                _ => (painter, run.slot, fraction),
+            };
             let (fg, bg, underline) = run.style;
             let x = origin.x + run.start as f32 * step.x;
-            let y = origin.y + (run.slot as f32 - fraction) * step.y;
+            let y = origin.y + (slot as f32 - shift) * step.y;
             let width = (run.end - run.start) as f32 * step.x;
             if bg != base {
                 painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(width, step.y)), 0., bg);
@@ -229,6 +294,45 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_roles_use_palette_only_for_unstyled_rows() {
+        let mut p = crate::session::new_parser(7, 60, 0);
+        p.process("› Запрос\r\n• Answer\r\n  Worked for 1m 02s\r\n• Ran cargo test\r\n  ⚠ Warning\r\n› \x1b[31mred".as_bytes());
+        let mut grid = Grid::default();
+        let k = key(1);
+        let colors = k.colors;
+        grid.update(p.screen_mut(), Key { codex: true, ..k });
+        for (text, index) in [
+            ("› Запрос", 12),
+            ("•", 10),
+            ("  Worked for 1m 02s", 11),
+            ("• Ran cargo test", 13),
+            ("  ⚠ Warning", 3),
+            ("red", 1),
+        ] {
+            assert!(
+                grid.runs
+                    .iter()
+                    .any(|r| grid.text[r.text.clone()].trim() == text.trim()
+                        && r.style.0 == colors[index]),
+                "{text}"
+            );
+        }
+        for k in [
+            key(2),
+            Key {
+                codex: true,
+                syntax: false,
+                ..key(3)
+            },
+        ] {
+            grid.update(p.screen_mut(), k);
+            assert!(grid
+                .runs
+                .iter()
+                .all(|r| r.style.0 == colors[palette::TEXT] || r.style.0 == colors[1]));
+        }
+    }
     #[test]
     fn command_roles_respect_quotes_and_pipeline() {
         let mut line = CommandLine::default();
@@ -287,6 +391,8 @@ mod tests {
 
     fn key(revision: u64) -> Key {
         Key {
+            codex: false,
+            window: None,
             revision,
             first: 0,
             extra: false,

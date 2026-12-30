@@ -1,5 +1,102 @@
 use super::*;
 
+// ConPTY line editing moves on Ctrl+Shift+arrows without selecting, while
+// Codex ignores the chord. Let the actual editor define word boundaries.
+impl Pane {
+    pub fn select_word(&mut self, key: egui::Key) -> bool {
+        let anchor = {
+            let parser = self.session.parser.lock().unwrap();
+            let screen = parser.screen();
+            if screen.alternate_screen() || screen.hide_cursor() || screen.scrollback() != 0 {
+                return false;
+            }
+            let (row, col) = screen.cursor_position();
+            let editable = if parser.callbacks().codex(screen) {
+                super::attachments::composer(screen).is_some()
+            } else {
+                matches!(self.session.profile.name, "CMD" | "PowerShell")
+                    && !screen.bracketed_paste()
+                    && prompt_end(screen, row, screen.size().1.get()) > 0
+            };
+            if !editable {
+                return false;
+            }
+            self.word_anchor.unwrap_or((row, col))
+        };
+        self.send(crate::input::encode(key, egui::Modifiers::CTRL, false).unwrap());
+        self.word_anchor = Some(anchor);
+        true
+    }
+
+    pub(super) fn word_selection(&self, screen: &Screen) -> Option<Selection> {
+        let anchor = self.word_anchor?;
+        let caret = screen.cursor_position();
+        if anchor == caret
+            || anchor.0 != caret.0
+            || screen.hide_cursor()
+            || screen.scrollback() != 0
+            || screen.alternate_screen()
+        {
+            return None;
+        }
+        let (row, end) = anchor.max(caret);
+        Some(Selection(anchor.min(caret), (row, end - 1)))
+    }
+
+    pub(super) fn selected_input(&self) -> Option<(bool, String)> {
+        let anchor = self.word_anchor?;
+        let parser = self.session.parser.lock().unwrap();
+        let screen = parser.screen();
+        let Selection((row, start), (_, end)) = self.word_selection(screen)?;
+        let left = if parser.callbacks().codex(screen) {
+            super::attachments::composer(screen)?;
+            2
+        } else {
+            let prompt = prompt_end(screen, row, screen.size().1.get());
+            if prompt == 0 || screen.bracketed_paste() {
+                return None;
+            }
+            prompt
+        };
+        if start < left {
+            return None;
+        }
+        let mut text = String::new();
+        for col in start..=end {
+            let cell = screen.cell(row, col)?;
+            if !cell.is_wide_continuation() {
+                text.push_str(if cell.has_contents() {
+                    cell.contents()
+                } else {
+                    " "
+                });
+            }
+        }
+        Some((anchor.1 == start, text))
+    }
+
+    pub fn cancel_word_selection(&mut self) -> bool {
+        self.word_anchor.take().is_some()
+    }
+
+    pub fn replace_input(&mut self, replacement: &str) -> bool {
+        let Some((backward, text)) = self.selected_input() else {
+            return false;
+        };
+        let erase = if backward { "\x7f" } else { "\x1b[3~" };
+        // A combining mark belongs to the preceding cell. Avoid deleting
+        // more characters than the selection contains on the screen.
+        let count = text
+            .chars()
+            .filter(|&ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) > 0)
+            .count();
+        let mut data = erase.repeat(count);
+        data.push_str(replacement);
+        self.send(data);
+        true
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Selection(pub Cell, pub Cell);
 
